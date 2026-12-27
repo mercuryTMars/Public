@@ -180,12 +180,18 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
   const midSlot = g.vertical && vis.unit % 2 === 1
 
   // 候補ウィンドウは入力欄の文字のすぐ下に出る。変換中の文字に重ならないよう、
-  // 横書きでは行の下端、縦書きでは変換中の文字列の終わりに入力欄の下端を合わせる
+  // 横書きでは行の下端に合わせ、縦書きでは行の横に離して置く。
+  // 縦書きの位置は変換の始まりで決め、文字が増えても動かさない（候補ウィンドウの追従の遅れで重なるため）
   const start = view.from ? posToVisual(view.doc, view.from) : vis
+  const startsHere = start.line >= caretPage * linesPerPage
   const inputPos = {
     page: caretPage,
     left: g.vertical ? caretLeft : start.line === vis.line ? (start.unit / 2) * g.pitch : 0,
-    bottom: g.vertical ? Math.ceil(vis.unit / 2) * g.pitch : caretTop + g.leading,
+    bottom: g.vertical ? (startsHere ? (start.unit >> 1) + 1 : 1) * g.pitch : caretTop + g.leading,
+    // 行をまたぐ変換では、始まりの行の右側まで避ける
+    column: g.vertical
+      ? { left: caretLeft, right: (startsHere ? (linesPerPage - (start.line % linesPerPage)) * g.cw : g.areaW) }
+      : null,
   }
 
   return (
@@ -217,7 +223,8 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
           </Page>
         ))}
       </div>
-      <InputBox inputRef={input} pos={inputPos} fontPx={g.fontPx * zoom} readOnly={s.mode === 'border'}
+      {/* 縦書きでは文字を最小にして、文節を移っても候補ウィンドウが横へ動かないようにする */}
+      <InputBox inputRef={input} pos={inputPos} fontPx={g.vertical ? 1 : g.fontPx * zoom} readOnly={s.mode === 'border'}
         onFocusChange={setFocused} take={take} setComposing={setComposing} />
     </div>
   )
@@ -225,7 +232,7 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
 
 interface InputProps {
   inputRef: Ref<HTMLTextAreaElement> & { current: HTMLTextAreaElement | null }
-  pos: { page: number; left: number; bottom: number }
+  pos: { page: number; left: number; bottom: number; column: { left: number; right: number } | null }
   fontPx: number
   readOnly: boolean
   onFocusChange: (f: boolean) => void
@@ -235,6 +242,10 @@ interface InputProps {
 
 /** 本文と候補ウィンドウの間隔（px） */
 const GAP = 6
+/** 候補ウィンドウのために見込む大きさ（px）。実際の寸法はブラウザから取得できない */
+const CANDIDATES_WIDTH = 320
+/** 縦書きで行と入力欄の間に空ける幅（px）。候補ウィンドウは番号欄の分だけ入力欄より左へはみ出す */
+const SIDE_GAP = 56
 
 /** 全文字入力を受ける透明な入力欄。ページが作り直されてもフォーカスを失わないよう用紙の外に1つだけ置く */
 function InputBox({ inputRef, pos, fontPx, readOnly, onFocusChange, take, setComposing }: InputProps) {
@@ -245,8 +256,15 @@ function InputBox({ inputRef, pos, fontPx, readOnly, onFocusChange, take, setCom
       if (!area || !el) return
       const r = area.getBoundingClientRect()
       const k = r.width / (area as HTMLElement).offsetWidth || 1
-      el.style.left = `${Math.max(0, Math.min(innerWidth - 40, r.left + pos.left * k))}px`
-      el.style.top = `${Math.max(0, Math.min(innerHeight - 40, r.top + pos.bottom * k + GAP - fontPx))}px`
+      const bottom = r.top + pos.bottom * k + GAP
+      let left = r.left + pos.left * k
+      // 縦書きでは行の右（右が狭ければ左）に置く。候補ウィンドウが上下どちらに出ても文字に重ならない
+      if (pos.column) {
+        const right = r.left + pos.column.right * k + SIDE_GAP
+        left = innerWidth - right >= CANDIDATES_WIDTH ? right : r.left + pos.column.left * k - SIDE_GAP - CANDIDATES_WIDTH
+      }
+      el.style.left = `${Math.max(0, Math.min(innerWidth - 40, left))}px`
+      el.style.top = `${Math.max(0, Math.min(innerHeight - 40, bottom - fontPx))}px`
     }
     place()
     const scroller = inputRef.current?.parentElement

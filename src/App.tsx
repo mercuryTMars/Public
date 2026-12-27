@@ -2,7 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { buildCommands, buildContextMenu, buildMenus, shortcutMap, type DialogName, type PaletteTab } from './commands/commands'
 import { Editor, type EditorHandle } from './editor/Editor'
 import { paperMm } from './editor/geometry'
-import { clearBackup, readBackup, writeBackup } from './io/backup'
+import { claimBackup, clearBackup, listBackups, writeBackup } from './io/backup'
 import { loadFontFor } from './io/bundledFonts'
 import { openFile, saveFile } from './io/files'
 import { deserialize, FormatError, serialize } from './io/format'
@@ -28,6 +28,10 @@ const MOVES: Record<'horizontal' | 'vertical', Record<string, Move>> = {
   vertical: { ArrowDown: 'nextChar', ArrowUp: 'prevChar', ArrowLeft: 'nextLine', ArrowRight: 'prevLine' },
 }
 const COMMON_MOVES: Record<string, Move> = { Home: 'lineStart', End: 'lineEnd', PageDown: 'nextPage', PageUp: 'prevPage' }
+
+/** 文字を入力する欄（ルビなど）とダイアログ。ここでは本文のコピーや全選択を行わない */
+const isOtherField = (el: HTMLElement) =>
+  !!el.closest?.('dialog') || (el instanceof HTMLInputElement && el.type !== 'checkbox')
 
 export function App() {
   const [s, dispatch] = useReducer(reducer, undefined, () => initialState())
@@ -109,19 +113,32 @@ export function App() {
   // ---- 復旧 ----
   useEffect(() => {
     let live = true
-    readBackup().then((b) => {
-      if (!live) return
-      if (b && window.confirm(`前回保存されなかった文書「${b.name}」（${new Date(b.time).toLocaleString('ja-JP')}）が残っています。復元しますか？`)) {
-        try {
-          dispatch({ type: 'load', doc: deserialize(b.text), dirty: true })
-          setName(b.name)
-        } catch {
-          window.alert('復旧用のデータを読み取れませんでした。')
+    const restore = async () => {
+      for (const b of await listBackups()) {
+        // 開いている他のタブが編集中の文書には触れない
+        if (!(await claimBackup(b.key))) continue
+        if (!live) return
+        const when = new Date(b.time).toLocaleString('ja-JP')
+        const yes = window.confirm(`前回保存されなかった文書「${b.name}」（${when}）が残っています。復元しますか？\n「キャンセル」を選ぶと、この文書は破棄されます。`)
+        if (yes) {
+          try {
+            dispatch({ type: 'load', doc: deserialize(b.text), dirty: true })
+            setName(b.name)
+            // このタブの退避として書き終えてから、元のデータを消す
+            await writeBackup({ name: b.name, text: b.text, time: b.time })
+            await clearBackup(b.key)
+            break
+          } catch {
+            window.alert('復旧用のデータを読み取れませんでした。')
+          }
         }
+        await clearBackup(b.key)
       }
+      if (!live) return
       setReady(true)
       refocus()
-    })
+    }
+    void restore()
     return () => { live = false }
   }, [refocus])
   useEffect(() => {
@@ -214,14 +231,17 @@ export function App() {
 
   // ---- キー操作 ----
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.isComposing || e.keyCode === 229) return
     const el = e.target as HTMLElement
+    if (e.isComposing || e.keyCode === 229) {
+      // 変換中は実行しないが、再読み込みなどブラウザの既定動作は止める
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && shortcutMap(commands)[e.key.toLowerCase()]) e.preventDefault()
+      return
+    }
     const inBody = el.tagName === 'TEXTAREA'
-    const inField = !inBody && (el.tagName === 'INPUT' || el.tagName === 'SELECT')
 
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
       const key = e.key.toLowerCase()
-      if (key === 'a' && inField) return
+      if (key === 'a' && isOtherField(el)) return
       const command = shortcutMap(commands)[key]
       if (!command) return
       // 実行できない場面でも既定動作（再読み込みなど）は必ず止める
@@ -260,7 +280,7 @@ export function App() {
     }
   }
   const onCopy = (e: ClipboardEvent) => {
-    if ((e.target as HTMLElement).tagName !== 'TEXTAREA') return
+    if (isOtherField(e.target as HTMLElement)) return
     const text = copySelection()
     if (text === null) return
     e.preventDefault()
@@ -268,7 +288,7 @@ export function App() {
     if (e.type === 'cut') dispatch({ type: 'deleteSelection' })
   }
   const onPaste = (e: ClipboardEvent) => {
-    if ((e.target as HTMLElement).tagName !== 'TEXTAREA') return
+    if (isOtherField(e.target as HTMLElement)) return
     e.preventDefault()
     if (s.mode === 'text') insertCopied(e.clipboardData?.getData('text/plain') ?? '')
   }

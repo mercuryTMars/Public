@@ -34,7 +34,7 @@ function TextField({ label, value, onCommit, onEnter }: { label: string; value: 
   return (
     <label className="block text-xs">
       {label}
-      <input className="field mt-0.5" value={draft} spellCheck={false} autoComplete="off"
+      <input className="field mt-0.5" value={draft} spellCheck={false} autoCorrect="off" autoCapitalize="off" autoComplete="off"
         onChange={(e) => { setDraft(e.target.value); if (!(e.nativeEvent as InputEvent).isComposing) onCommit(e.target.value) }}
         onCompositionStart={() => setBusy(true)}
         onCompositionEnd={(e) => { setBusy(false); onCommit(e.currentTarget.value) }}

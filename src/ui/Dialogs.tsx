@@ -54,7 +54,7 @@ export function RubyDialog({ s, dispatch, onClose }: Props) {
       <div className="flex max-w-xl flex-wrap gap-2">
         {cells.map((c, i) => usable(c.char) && (
           <label key={i} className="w-20 text-center text-xl">
-            <input className="field text-center" value={values[i]} spellCheck={false} autoComplete="off" onKeyDown={onKeyDown}
+            <input className="field text-center" value={values[i]} spellCheck={false} autoCorrect="off" autoCapitalize="off" autoComplete="off" onKeyDown={onKeyDown}
               onChange={(e) => setValues(values.map((v, j) => (j === i ? e.target.value : v)))} />
             {c.char}
           </label>
