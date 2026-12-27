@@ -28,8 +28,8 @@ export default defineConfig({
       // オフラインでも全書体を使えるよう、フォントも事前に保存する
       workbox: { globPatterns: ['**/*.{js,css,html,woff2}'] },
       manifest: {
-        name: '方眼ワープロ',
-        short_name: '方眼ワープロ',
+        name: '文テキ',
+        short_name: '文テキ',
         description: '方眼紙モデルの日本語ワープロ。縦書き・罫線・ルビ・漢文訓点に対応。',
         lang: 'ja',
         display: 'standalone',

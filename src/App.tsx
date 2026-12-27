@@ -18,7 +18,7 @@ import { Palette } from './ui/Palette'
 import { StatusBar } from './ui/StatusBar'
 import { Toolbar } from './ui/Toolbar'
 
-const APP_NAME = '方眼ワープロ'
+const APP_NAME = '文テキ'
 const UNTITLED = '無題.jdoc'
 const MENU_KEYS = ['KeyF', 'KeyE', 'KeyV', 'KeyI', 'KeyO', 'KeyK', 'KeyT']
 const DIALOGS = { ruby: RubyDialog, settings: SettingsDialog, count: CountDialog, shortcuts: ShortcutsDialog }
