@@ -1,6 +1,6 @@
 import { setEdge, setRect, setWritingMode, type Edge, type Rect } from '../model/borders'
 import {
-  backspace, deleteForward, deleteRange, enter, insertCells, mapRange, order, type EditResult,
+  backspace, deleteForward, deleteRange, enter, insertCells, mapRange, order, setSpan, type EditResult,
 } from '../model/edit'
 import { getLayout, posToVisual, visualToPos } from '../model/layout'
 import {
@@ -43,8 +43,9 @@ export type Action =
   | { type: 'settings'; patch: Partial<DocSettings> }
   | { type: 'annotate'; at: Pos; values: Annotation[]; tag?: string }
   | { type: 'strokeStart' | 'strokeEnd' }
-  | { type: 'edge'; page: number; edge: Edge; style: LineStyle | null }
-  | { type: 'rect'; page: number; rect: Rect; style: LineStyle | null; inner: boolean }
+  | { type: 'span'; on: boolean }
+  | { type: 'edge'; frame: number; edge: Edge; style: LineStyle | null }
+  | { type: 'rect'; frame: number; rect: Rect; style: LineStyle | null; inner: boolean }
   | { type: 'ui'; patch: Partial<Pick<EditorState, 'mode' | 'overwrite' | 'tool' | 'lineStyle'>> }
 
 const HISTORY = 300
@@ -120,7 +121,8 @@ function moveCaret(s: EditorState, move: Move, extend: boolean): EditorState {
       break
     }
     default: {
-      const step = { nextLine: 1, prevLine: -1, nextPage: doc.settings.linesPerPage, prevPage: -doc.settings.linesPerPage }[move]
+      const perPage = doc.settings.linesPerPage * doc.settings.columns
+      const step = { nextLine: 1, prevLine: -1, nextPage: perPage, prevPage: -perPage }[move]
       goal = s.goal ?? vis.unit
       const line = Math.max(0, Math.min(lines.length - 1, vis.line + step))
       if (line !== vis.line) pos = visualToPos(doc, line, goal)
@@ -209,12 +211,16 @@ export function reducer(s: EditorState, a: Action): EditorState {
       const done = { ...s, strokeBase: null }
       return base === s.doc ? done : commit({ ...done, doc: base }, { doc: s.doc, pos: clampPos(s.doc, s.caret) })
     }
+    case 'span': {
+      const [a0, b0] = selectionOf(s) ?? [s.caret, s.caret]
+      return commit(s, { doc: setSpan(s.doc, a0, b0, a.on), pos: s.caret }, null, s.anchor)
+    }
     case 'edge': {
-      const doc = setEdge(s.doc, a.page, a.edge, a.style)
+      const doc = setEdge(s.doc, a.frame, a.edge, a.style)
       return s.strokeBase ? { ...s, doc } : commit(s, { doc, pos: s.caret })
     }
     case 'rect': {
-      const doc = setRect(s.doc, a.page, a.rect, a.style, a.inner)
+      const doc = setRect(s.doc, a.frame, a.rect, a.style, a.inner)
       return commit(s, { doc, pos: s.caret }, null, s.anchor)
     }
     case 'ui':

@@ -8,7 +8,7 @@ import { openFile, saveFile } from './io/files'
 import { deserialize, FormatError, serialize } from './io/format'
 import { gridSize, slotToGrid } from './model/borders'
 import { cellsToText, sliceRange, textToCells } from './model/edit'
-import { posToVisual } from './model/layout'
+import { getLayout, posToVisual } from './model/layout'
 import { newDoc, type Cell } from './model/types'
 import { annotationTarget, initialState, reducer, selectionOf, type Move } from './state/editor'
 import { CountDialog, RubyDialog, SettingsDialog, ShortcutsDialog } from './ui/Dialogs'
@@ -51,6 +51,8 @@ export function App() {
   const busy = useRef(false)
   const editor = useRef<EditorHandle>(null)
   const dirty = s.doc !== s.savedDoc
+  const latestDirty = useRef(dirty)
+  useEffect(() => { latestDirty.current = dirty })
   const sel = selectionOf(s)
 
   const notify = useCallback((text: string) => setMessage(text), [])
@@ -118,6 +120,8 @@ export function App() {
         // 開いている他のタブが編集中の文書には触れない
         if (!(await claimBackup(b.key))) continue
         if (!live) return
+        // 待っている間に書き始めた文書は置き換えない。退避は次の起動まで残る
+        if (latestDirty.current) break
         const when = new Date(b.time).toLocaleString('ja-JP')
         const yes = window.confirm(`前回保存されなかった文書「${b.name}」（${when}）が残っています。復元しますか？\n「キャンセル」を選ぶと、この文書は破棄されます。`)
         if (yes) {
@@ -202,22 +206,22 @@ export function App() {
   // ---- 一括枠線 ----
   const frameSelection = (kind: 'outline' | 'grid' | 'clear') => {
     if (!sel) return
-    const n = s.doc.settings.linesPerPage
     const a = posToVisual(s.doc, sel[0])
     const b = posToVisual(s.doc, { ...sel[1], eol: true })
-    const page = Math.floor(a.line / n)
-    if (page !== Math.floor(b.line / n)) return notify('複数のページにまたがる範囲には、一度に罫線を引けません。')
+    const { lines } = getLayout(s.doc)
+    const { frame, local } = lines[a.line]
+    if (frame !== lines[b.line].frame) return notify('複数の段やページにまたがる範囲には、一度に罫線を引けません。')
     // 選択の始点と終点を対角とする長方形
     const s1 = a.unit >> 1
     const s2 = Math.max(0, Math.ceil(b.unit / 2) - 1)
-    const p = slotToGrid(s.doc, a.line % n, s1)
-    const q = slotToGrid(s.doc, b.line % n, s2)
-    const { cols, rows } = gridSize(s.doc)
+    const p = slotToGrid(s.doc, frame, local, s1)
+    const q = slotToGrid(s.doc, frame, lines[b.line].local, s2)
+    const { cols, rows } = gridSize(s.doc, frame)
     const rect = {
       x0: Math.min(p.x, q.x), y0: Math.min(p.y, q.y),
       x1: Math.min(cols, Math.max(p.x, q.x) + 1), y1: Math.min(rows, Math.max(p.y, q.y) + 1),
     }
-    dispatch({ type: 'rect', page, rect, style: kind === 'clear' ? null : s.lineStyle, inner: kind !== 'outline' })
+    dispatch({ type: 'rect', frame, rect, style: kind === 'clear' ? null : s.lineStyle, inner: kind !== 'outline' })
   }
 
   const commands = buildCommands({

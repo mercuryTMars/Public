@@ -2,15 +2,15 @@ import { memo, useMemo, type ReactNode } from 'react'
 import { collectEdges, mergeEdges } from '../model/borders'
 import { getLayout } from '../model/layout'
 import type { JDoc, LineStyle } from '../model/types'
-import { fontStack, unitRect, type Geometry } from './geometry'
+import { fontStack, frameGeometry, unitRect, type FrameGeometry, type Geometry } from './geometry'
 import { LineView } from './Line'
 
-export interface Highlight { line: number; from: number; to: number; kind: 'selection' | 'composing' }
+export interface Highlight { frame: number; line: number; from: number; to: number; kind: 'selection' | 'composing' }
 
-function BorderLayer({ doc, page, g }: { doc: JDoc; page: number; g: Geometry }) {
+function BorderLayer({ doc, frame, g }: { doc: JDoc; frame: number; g: FrameGeometry }) {
   const groups = useMemo(() => {
     const paths: Record<LineStyle, string> = { solid: '', dashed: '', double: '', thick: '' }
-    for (const { dir, x, y, length, style } of mergeEdges(collectEdges(doc, page))) {
+    for (const { dir, x, y, length, style } of mergeEdges(collectEdges(doc, frame))) {
       const px = x * g.cw
       const py = y * g.ch
       const offsets = style === 'double' ? [-1.25, 1.25] : [0]
@@ -23,7 +23,7 @@ function BorderLayer({ doc, page, g }: { doc: JDoc; page: number; g: Geometry })
       }
     }
     return paths
-  }, [doc, page, g])
+  }, [doc, frame, g])
   const props = { fill: 'none', stroke: '#000' }
   return (
     <svg className="pointer-events-none absolute inset-0 overflow-visible" width={g.areaW} height={g.areaH} data-borders>
@@ -35,7 +35,7 @@ function BorderLayer({ doc, page, g }: { doc: JDoc; page: number; g: Geometry })
   )
 }
 
-const GridLayer = memo(function GridLayer({ g }: { g: Geometry }) {
+const GridLayer = memo(function GridLayer({ g }: { g: FrameGeometry }) {
   let d = ''
   for (let x = 0; x <= g.cols; x++) d += `M${x * g.cw} 0V${g.areaH}`
   for (let y = 0; y <= g.rows; y++) d += `M0 ${y * g.ch}H${g.areaW}`
@@ -46,34 +46,35 @@ const GridLayer = memo(function GridLayer({ g }: { g: Geometry }) {
   )
 })
 
+/** 目盛りのひと続き。at は本文領域の端からの位置（px）。二段組の文字数は段ごとに1から数える */
+interface Segment { at: number; count: number }
+
 /** 用紙の外側に置く目盛り。上端は常に横方向、もう一方は横書きで左、縦書きで右 */
-const Ruler = memo(function Ruler({ g, axis, current }: { g: Geometry; axis: 'x' | 'y'; current: number | null }) {
-  const count = axis === 'x' ? g.cols : g.rows
+function Ruler({ g, axis, segments, current }: { g: Geometry; axis: 'x' | 'y'; segments: Segment[]; current: { segment: number; n: number } | null }) {
   const size = axis === 'x' ? g.cw : g.ch
   const reversed = axis === 'x' && g.vertical
-  const marks = []
-  for (let i = 0; i < count; i++) {
+  const marks = segments.flatMap(({ at, count }, k) => Array.from({ length: count }, (_, i) => {
     const n = reversed ? count - i : i + 1
     const label = n % 5 === 0 || n === 1
     const major = n % 10 === 0
-    const pos = i * size
-    const active = current === n - 1
-    marks.push(
-      <g key={n}>
+    const pos = at + i * size
+    const active = current?.segment === k && current.n === n - 1
+    return (
+      <g key={`${k}/${n}`}>
         {active && <rect {...(axis === 'x' ? { x: pos, y: 0, width: size, height: 20 } : { x: 0, y: pos, width: 24, height: size })} fill="#f2b84b" />}
         <path d={axis === 'x' ? `M${pos + size} ${major ? 12 : 16}V20` : `M${g.vertical ? 0 : 24} ${pos + size}h${(g.vertical ? 1 : -1) * (major ? 8 : 4)}`} stroke="#6b7280" strokeWidth={0.7} />
         {label && (
           <text fontSize={8} fill="#374151" textAnchor="middle" dominantBaseline="central"
             x={axis === 'x' ? pos + size / 2 : 12} y={axis === 'x' ? 8 : pos + size / 2}>{n}</text>
         )}
-      </g>,
+      </g>
     )
-  }
+  }))
   const style = axis === 'x'
     ? { left: g.left, top: -24, width: g.areaW, height: 20 }
     : { top: g.top, [g.vertical ? 'right' : 'left']: -28, width: 24, height: g.areaH }
   return <svg className="no-print absolute bg-stone-100 outline outline-stone-400" style={style} data-ruler={axis}>{marks}</svg>
-})
+}
 
 interface Props {
   doc: JDoc
@@ -82,40 +83,62 @@ interface Props {
   active: boolean
   showGrid: boolean
   highlights: Highlight[]
-  /** ページ内のカーソル位置（行、桁）。このページに無ければ null */
-  currentLine: number | null
-  currentSlot: number | null
-  children?: ReactNode
+  /** カーソルのある枠・行・桁。このページに無ければ null */
+  current: { frame: number; line: number; slot: number } | null
+  /** カーソルなど、その枠に重ねて表示するもの */
+  overlay?: { frame: number; node: ReactNode }[]
 }
 
-export const Page = memo(function Page({ doc, page, g, active, showGrid, highlights, currentLine, currentSlot, children }: Props) {
-  const { linesPerPage, fontFamily } = doc.settings
-  const lines = active ? getLayout(doc).lines.slice(page * linesPerPage, (page + 1) * linesPerPage) : []
+export const Page = memo(function Page({ doc, page, g, active, showGrid, highlights, current, overlay }: Props) {
+  const { fontFamily, charsPerLine, columns, columnRule } = doc.settings
+  const { lines, frames } = getLayout(doc)
+  const own = frames.map((f, i) => ({ f, i })).filter(({ f }) => f.page === page)
+  const at = current && frames[current.frame]
+  const charSegments = at?.tier === 'full'
+    ? [{ at: 0, count: at.chars }]
+    : Array.from({ length: columns }, (_, k) => ({ at: k * g.second, count: charsPerLine }))
+  const charMark = current && at ? { segment: at.tier === 1 ? 1 : 0, n: current.slot } : null
+  const lineMark = current && at ? { segment: 0, n: at.offset + current.line } : null
+  const lineSegments = [{ at: 0, count: g.lines }]
+  const second = own.find(({ f }) => f.tier === 1)
+  const rule = second && frameGeometry(g, second.f)
   return (
     <div data-paper={page} className="paper relative shrink-0 bg-white shadow-[0_2px_10px_rgba(0,0,0,0.45)]" style={{ width: g.width, height: g.height }}>
       {active && (
         <>
-          <Ruler g={g} axis="x" current={g.vertical ? currentLine : currentSlot} />
-          <Ruler g={g} axis="y" current={g.vertical ? currentSlot : currentLine} />
+          <Ruler g={g} axis="x" segments={g.vertical ? lineSegments : charSegments} current={g.vertical ? lineMark : charMark} />
+          <Ruler g={g} axis="y" segments={g.vertical ? charSegments : lineSegments} current={g.vertical ? charMark : lineMark} />
         </>
       )}
-      <div data-area={page} className={`absolute text-black ${g.vertical ? 'tate' : ''}`}
-        style={{ left: g.left, top: g.top, width: g.areaW, height: g.areaH, fontFamily: fontStack(fontFamily), fontSize: g.fontPx, lineHeight: 1 }}>
-        {active && showGrid && <GridLayer g={g} />}
-        {highlights.map((h, i) => {
-          const r = unitRect(g, doc, h.line, h.from, h.to)
-          return h.kind === 'selection'
-            ? <div key={i} className="no-print absolute bg-sky-400/35" style={r} data-selection />
-            : <div key={i} className="no-print absolute bg-amber-200/50" data-composing
-                style={{ ...r, [g.vertical ? 'borderRight' : 'borderBottom']: '1.5px dotted #b45309' }} />
-        })}
-        {lines.map((l, i) => (
-          <LineView key={i} cells={doc.paragraphs[l.p].cells} start={l.start} end={l.end} cols={l.cols} vertical={g.vertical}
-            offset={g.vertical ? (linesPerPage - 1 - i) * g.cw : i * g.ch} pitch={g.pitch} leading={g.leading} fontPx={g.fontPx} />
-        ))}
-        {active && <BorderLayer doc={doc} page={page} g={g} />}
-        {children}
-      </div>
+      {active && columnRule && rule && (
+        <svg className="pointer-events-none absolute inset-0" width={g.width} height={g.height} data-column-rule>
+          <path stroke="#000" strokeWidth={0.8} d={g.vertical
+            ? `M${rule.left} ${rule.top - g.gap / 2}h${rule.areaW}`
+            : `M${rule.left - g.gap / 2} ${rule.top}v${rule.areaH}`} />
+        </svg>
+      )}
+      {own.map(({ f, i: index }) => {
+        const fg = frameGeometry(g, f)
+        return (
+          <div key={index} data-area={index} data-tier={f.tier} className={`absolute text-black ${g.vertical ? 'tate' : ''}`}
+            style={{ left: fg.left, top: fg.top, width: fg.areaW, height: fg.areaH, fontFamily: fontStack(fontFamily), fontSize: g.fontPx, lineHeight: 1 }}>
+            {active && showGrid && <GridLayer g={fg} />}
+            {highlights.filter((h) => h.frame === index).map((h, i) => {
+              const r = unitRect(fg, h.line, h.from, h.to)
+              return h.kind === 'selection'
+                ? <div key={i} className="no-print absolute bg-sky-400/35" style={r} data-selection />
+                : <div key={i} className="no-print absolute bg-amber-200/50" data-composing
+                    style={{ ...r, [g.vertical ? 'borderRight' : 'borderBottom']: '1.5px dotted #b45309' }} />
+            })}
+            {active && lines.slice(f.first, f.first + f.count).map((l, i) => (
+              <LineView key={i} cells={doc.paragraphs[l.p].cells} start={l.start} end={l.end} cols={l.cols} vertical={g.vertical}
+                offset={g.vertical ? (f.capacity - 1 - i) * g.cw : i * g.ch} pitch={g.pitch} leading={g.leading} fontPx={g.fontPx} />
+            ))}
+            {active && <BorderLayer doc={doc} frame={index} g={fg} />}
+            {overlay?.filter((o) => o.frame === index).map((o) => o.node)}
+          </div>
+        )
+      })}
     </div>
   )
 })

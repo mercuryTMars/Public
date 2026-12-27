@@ -153,16 +153,20 @@ function KanbunPanel({ s, dispatch, c, refocus }: Props) {
 function StylePanel({ s, dispatch, c }: Props) {
   const { settings } = s.doc
   const warning = fitWarning(settings)
+  const per = settings.columns === 2 ? '（1段）' : ''
   return (
     <div className="space-y-3">
       <FontField value={settings.fontFamily} onChange={(fontFamily) => dispatch({ type: 'settings', patch: { fontFamily } })} />
       <NumberField label="文字サイズ（pt）" value={settings.fontSizePt} range={LIMITS.fontSizePt} step={0.5} onCommit={(fontSizePt) => dispatch({ type: 'settings', patch: { fontSizePt } })} />
       <div className="grid grid-cols-2 gap-2">
-        <NumberField label="1行の文字数" value={settings.charsPerLine} range={LIMITS.charsPerLine} onCommit={(charsPerLine) => dispatch({ type: 'settings', patch: { charsPerLine } })} />
-        <NumberField label="1ページの行数" value={settings.linesPerPage} range={LIMITS.linesPerPage} onCommit={(linesPerPage) => dispatch({ type: 'settings', patch: { linesPerPage } })} />
+        <NumberField label={`1行の文字数${per}`} value={settings.charsPerLine} range={LIMITS.charsPerLine} onCommit={(charsPerLine) => dispatch({ type: 'settings', patch: { charsPerLine } })} />
+        <NumberField label={settings.columns === 2 ? '行数（1段）' : '1ページの行数'} value={settings.linesPerPage} range={LIMITS.linesPerPage} onCommit={(linesPerPage) => dispatch({ type: 'settings', patch: { linesPerPage } })} />
       </div>
       <CommandButton it={{ ...c.settings, label: '用紙・余白の設定...' }} />
       <CommandButton it={{ ...c.kanbunStyle, label: '漢文用の書式にする' }} />
+      <CommandButton it={{ ...c.b4Style, label: 'B4プリント用の書式にする' }} />
+      <CommandButton it={c.columns} />
+      <CommandButton it={c.span} />
       <CommandButton it={c.kinsoku} />
       {warning && <p role="alert" className="border border-amber-600 bg-amber-50 p-1.5 text-xs text-amber-900">{warning}</p>}
     </div>

@@ -13,11 +13,33 @@ export interface VisualLine {
   end: number
   cols: number[]
   isLast: boolean
+  /** 属する枠と、枠の中での行番号 */
+  frame: number
+  local: number
+}
+
+/**
+ * 枠。文字を流し込む長方形の方眼で、1段組では1ページに1つ、二段組では段ごとに1つある。
+ * 段抜きの行は、両方の段を通した別の枠に入る。罫線の座標も枠ごとに数える。
+ */
+export interface Frame {
+  page: number
+  /** 0: 上段（横書きは左段）、1: 下段（右段）、'full': 段抜き */
+  tier: 0 | 1 | 'full'
+  /** ページの先頭から数えた、枠の最初の行の位置 */
+  offset: number
+  /** 枠に入る行数と、1行の文字数 */
+  capacity: number
+  chars: number
+  /** 実際に入っている行（DocLayout.lines の番号と数） */
+  first: number
+  count: number
 }
 
 export interface DocLayout {
   lines: VisualLine[]
   firstLine: number[]
+  frames: Frame[]
   pageCount: number
 }
 
@@ -65,17 +87,53 @@ export function layoutParagraph(par: Paragraph, charsPerLine: number, kinsoku: b
 export function getLayout(doc: JDoc): DocLayout {
   const hit = docCache.get(doc)
   if (hit) return hit
-  const { charsPerLine, linesPerPage, kinsoku } = doc.settings
+  const { charsPerLine, linesPerPage, columns, kinsoku } = doc.settings
   const lines: VisualLine[] = []
   const firstLine: number[] = []
+  const frames: Frame[] = []
+  let page = -1
+  let cur = -1
+
+  /** ページの offset 行目から後ろに段を作る */
+  const openTiers = (offset: number) => {
+    for (let t = 0; t < columns; t++) {
+      frames.push({ page, tier: t as 0 | 1, offset, capacity: linesPerPage - offset, chars: charsPerLine, first: 0, count: 0 })
+    }
+  }
+  const place = (line: Omit<VisualLine, 'frame' | 'local'>, span: boolean, startsSpan: boolean) => {
+    if (span) {
+      // 段抜きはページの先頭に置く。前のページに空きがあっても次のページへ送る
+      const head = frames[cur]
+      if (startsSpan || head.capacity === linesPerPage) {
+        page++
+        cur = frames.push({ page, tier: 'full', offset: 0, capacity: 0, chars: charsPerLine * 2, first: 0, count: 0 }) - 1
+      }
+      frames[cur].capacity++
+    } else {
+      if (cur >= 0 && frames[cur].tier === 'full' && cur === frames.length - 1 && frames[cur].capacity < linesPerPage) openTiers(frames[cur].capacity)
+      while (cur < 0 || frames[cur].count === frames[cur].capacity) {
+        if (++cur === frames.length) { page++; openTiers(0) }
+      }
+    }
+    lines.push({ ...line, frame: cur, local: frames[cur].count++ })
+  }
+
+  let previous = false
   doc.paragraphs.forEach((par, p) => {
-    const l = layoutParagraph(par, charsPerLine, kinsoku)
+    const span = columns === 2 && par.span === true
+    const l = layoutParagraph(par, span ? charsPerLine * 2 : charsPerLine, kinsoku)
     firstLine.push(lines.length)
     l.lines.forEach(({ start, end }, i) =>
-      lines.push({ p, start, end, cols: l.cols, isLast: i === l.lines.length - 1 }),
+      place({ p, start, end, cols: l.cols, isLast: i === l.lines.length - 1 }, span, span && !previous && i === 0),
     )
+    // 段抜きの後に本文が続かなくても、残りの場所に段を用意する
+    const next = doc.paragraphs[p + 1]
+    if (span && !next && frames[cur].capacity < linesPerPage) openTiers(frames[cur].capacity)
+    previous = span
   })
-  const layout = { lines, firstLine, pageCount: Math.ceil(lines.length / linesPerPage) }
+  let first = 0
+  for (const f of frames) { f.first = first; first += f.count }
+  const layout = { lines, firstLine, frames, pageCount: page + 1 }
   docCache.set(doc, layout)
   return layout
 }
@@ -107,6 +165,20 @@ export function visualToPos(doc: JDoc, lineIndex: number, unit: number): Pos {
     if (unit < line.cols[i] + widthOf(cells[i].char) / 2) return { p: line.p, o: i }
   }
   return line.isLast ? { p: line.p, o: line.end } : { p: line.p, o: line.end, eol: true }
+}
+
+/** 枠の中の行 → DocLayout.lines の番号。行が無ければ -1 */
+export function lineIn(doc: JDoc, frame: number, local: number): number {
+  const f = getLayout(doc).frames[frame]
+  return f && local < f.count ? f.first + local : -1
+}
+
+/** 枠の中の位置に最も近い文字位置。文字のない行では、手前にある最後の行の行末になる */
+export function frameToPos(doc: JDoc, frame: number, local: number, unit: number): Pos {
+  const line = lineIn(doc, frame, local)
+  if (line >= 0) return visualToPos(doc, line, unit)
+  const f = getLayout(doc).frames[frame]
+  return visualToPos(doc, f.first + f.count - 1, Infinity)
 }
 
 /** 方眼のマス（行・桁）にある最初の文字 */

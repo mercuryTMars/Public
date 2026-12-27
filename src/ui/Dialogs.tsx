@@ -68,9 +68,11 @@ export function SettingsDialog({ s, dispatch, onClose }: Props) {
   const [d, setD] = useState<DocSettings>(s.doc.settings)
   const set = (patch: Partial<DocSettings>) => setD({ ...d, ...patch })
   const g = geometry(d)
+  const per = d.columns === 2 ? '（1段）' : ''
   const inRange = (n: number, [a, b]: readonly [number, number], int = false) => n >= a && n <= b && (!int || Number.isInteger(n))
   const valid = inRange(d.charsPerLine, LIMITS.charsPerLine, true) && inRange(d.linesPerPage, LIMITS.linesPerPage, true) &&
-    inRange(d.fontSizePt, LIMITS.fontSizePt) && Object.values(d.marginMm).every((m) => inRange(m, LIMITS.margin)) && g.areaW > 20 && g.areaH > 20
+    inRange(d.fontSizePt, LIMITS.fontSizePt) && Object.values(d.marginMm).every((m) => inRange(m, LIMITS.margin)) &&
+    inRange(d.columnGapMm, LIMITS.columnGapMm) && g.areaW > 20 && g.areaH > 20 && g.pitch > 1
   const warning = valid ? fitWarning(d) : '入力できる範囲を超えています。'
   const num = (label: string, value: number, range: readonly [number, number], on: (n: number) => void, step = 1) => (
     <label className="text-xs">{label}
@@ -82,8 +84,14 @@ export function SettingsDialog({ s, dispatch, onClose }: Props) {
   return (
     <Modal title="文字数・行数・用紙の設定" onClose={onClose} disabled={!valid} onSubmit={() => dispatch({ type: 'settings', patch: d })}>
       <div className="grid w-96 grid-cols-2 gap-3">
-        {num('1行の文字数', d.charsPerLine, LIMITS.charsPerLine, (charsPerLine) => set({ charsPerLine }))}
-        {num('1ページの行数', d.linesPerPage, LIMITS.linesPerPage, (linesPerPage) => set({ linesPerPage }))}
+        {num(`1行の文字数${per}`, d.charsPerLine, LIMITS.charsPerLine, (charsPerLine) => set({ charsPerLine }))}
+        {num(d.columns === 2 ? '行数（1段）' : '1ページの行数', d.linesPerPage, LIMITS.linesPerPage, (linesPerPage) => set({ linesPerPage }))}
+        <label className="text-xs">段組
+          <select className="field mt-0.5" value={d.columns} onChange={(e) => set({ columns: e.target.value === '2' ? 2 : 1 })}>
+            <option value={1}>1段</option><option value={2}>{d.writingMode === 'vertical' ? '上下2段' : '左右2段'}</option>
+          </select>
+        </label>
+        {num('段の間隔（mm）', d.columnGapMm, LIMITS.columnGapMm, (columnGapMm) => set({ columnGapMm }))}
         <label className="text-xs">用紙
           <select className="field mt-0.5" value={d.paper} onChange={(e) => set({ paper: e.target.value as DocSettings['paper'] })}>
             {['A4', 'B5', 'A3', 'B4'].map((p) => <option key={p}>{p}</option>)}
@@ -97,6 +105,9 @@ export function SettingsDialog({ s, dispatch, onClose }: Props) {
         {num('文字サイズ（pt）', d.fontSizePt, LIMITS.fontSizePt, (fontSizePt) => set({ fontSizePt }), 0.5)}
         <label className="flex items-end gap-1.5 pb-1.5 text-xs">
           <input type="checkbox" checked={d.kinsoku} onChange={(e) => set({ kinsoku: e.target.checked })} />禁則処理を行う
+        </label>
+        <label className="col-span-2 flex items-center gap-1.5 text-xs">
+          <input type="checkbox" checked={d.columnRule} disabled={d.columns === 1} onChange={(e) => set({ columnRule: e.target.checked })} />段の間に線を引く
         </label>
         {num('余白 上（mm）', d.marginMm.top, LIMITS.margin, margin('top'))}
         {num('余白 下（mm）', d.marginMm.bottom, LIMITS.margin, margin('bottom'))}

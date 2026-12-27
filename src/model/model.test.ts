@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { deserialize, serialize } from '../io/format'
 import { initialState, reducer } from '../state/editor'
 import { collectEdges, mergeEdges, setEdge, setRect, setWritingMode } from './borders'
-import { backspace, cellsToText, countChars, deleteForward, deleteRange, enter, insertText, mapRange, textToCells } from './edit'
-import { getLayout, posToVisual, visualToPos } from './layout'
+import { backspace, cellsToText, countChars, deleteForward, deleteRange, enter, insertText, mapRange, setSpan, textToCells } from './edit'
+import { frameToPos, getLayout, posToVisual, visualToPos } from './layout'
 import { splitChars } from './text'
 import { DEFAULT_SETTINGS, KANBUN_SETTINGS, newDoc, type JDoc } from './types'
 
@@ -150,7 +150,7 @@ describe('保存形式', () => {
   })
   it('不正なファイルを拒否する', () => {
     const base = JSON.parse(serialize(make('あ')))
-    for (const bad of ['x', '{}', { ...base, version: 2 }, { ...base, paragraphs: [] },
+    for (const bad of ['x', '{}', { ...base, version: 3 }, { ...base, paragraphs: [] },
       { ...base, paragraphs: [{ cells: ['あい'] }] }, { ...base, paragraphs: [{ cells: [{ char: 'あ', borders: { top: 'x' } }] }] },
       { ...base, settings: { ...base.settings, charsPerLine: 0 } }])
       expect(() => deserialize(typeof bad === 'string' ? bad : JSON.stringify(bad))).toThrow()
@@ -173,5 +173,65 @@ describe('漢文用の書式', () => {
     expect(s.doc.settings).toEqual({ ...typed.doc.settings, ...KANBUN_SETTINGS })
     expect(s.doc.paragraphs).toEqual(typed.doc.paragraphs)
     expect(reducer(s, { type: 'undo' }).doc).toBe(typed.doc)
+  })
+})
+
+describe('二段組', () => {
+  const two = (text: string, spans: number[] = []) => {
+    const d = make(text, { columns: 2, linesPerPage: 3, writingMode: 'vertical' })
+    return spans.reduce((x, p) => setSpan(x, { p, o: 0 }, { p, o: 0 }, true), d)
+  }
+  const place = (d: JDoc) => {
+    const { lines, frames } = getLayout(d)
+    return lines.map((l) => `${frames[l.frame].page}${frames[l.frame].tier}${frames[l.frame].offset + l.local}`)
+  }
+  it('上段・下段・次のページの順に続く', () => {
+    const d = two('一\n二\n三\n四\n五\n六\n七')
+    expect(place(d)).toEqual(['000', '001', '002', '010', '011', '012', '100'])
+    expect(getLayout(d).pageCount).toBe(2)
+  })
+  it('段抜きは両方の段を通し、残りの行を二段に分ける', () => {
+    const d = two('あいうえおかきくけこ\n一\n二\n三', [0])
+    expect(place(d)).toEqual(['0full0', '001', '002', '011'])
+    expect(rows(d)[0]).toBe('あいうえおかきくけこ')
+  })
+  it('文書の途中の段抜きは次のページの先頭に置く', () => {
+    expect(place(two('題\n一\n題\n二', [0, 2]))).toEqual(['0full0', '001', '1full0', '101'])
+  })
+  it('段抜きだけの文書や、ページを超える段抜きでも崩れない', () => {
+    expect(getLayout(two('題', [0])).frames.map((f) => f.capacity)).toEqual([1, 2, 2])
+    expect(place(two('一\n二\n三\n四\n本', [0, 1, 2, 3]))).toEqual(['0full0', '0full1', '0full2', '1full0', '101'])
+  })
+  it('題名の行末の改行は本文に、途中の改行は段抜きのままになる', () => {
+    const d = two('題名', [0])
+    expect(enter(d, { p: 0, o: 2 }, false).doc.paragraphs.map((p) => !!p.span)).toEqual([true, false])
+    expect(enter(d, { p: 0, o: 0 }, false).doc.paragraphs.map((p) => !!p.span)).toEqual([true, true])
+    expect(insertText(d, { p: 0, o: 1 }, 'あ', false).doc.paragraphs[0].span).toBe(true)
+    expect(deleteRange(d, { p: 0, o: 0 }, { p: 0, o: 1 }, false).doc.paragraphs[0].span).toBe(true)
+  })
+  it('空いている下段に罫線を引いても、本文と次の題名は動かない', () => {
+    const d = two('題\n一\n題\n二', [0, 2])
+    const r = setEdge(d, 2, { dir: 'h', x: 0, y: 2 }, 'solid')
+    expect(collectEdges(r, 2)).toEqual([{ edge: { dir: 'h', x: 0, y: 2 }, style: 'solid' }])
+    expect(collectEdges(r, 1)).toEqual([])
+    const at = (x: JDoc, ch: string) => place(x)[rows(x).findIndex((v) => v.startsWith(ch))]
+    expect([at(r, '一'), at(r, '二')]).toEqual(['001', '101'])
+  })
+  it('文字のない行を指すと、その段より前の最後の行末になる', () => {
+    const d = two('題\n一二\n題', [0, 2])
+    expect(frameToPos(d, 2, 1, 4)).toEqual({ p: 1, o: 2 })
+  })
+  it('1段と2段を往復しても内容と段抜きの指定が残り、保存でも残る', () => {
+    const base = two('題\n一', [0])
+    const d = { ...base, settings: { ...base.settings, linesPerPage: 5 } }
+    const one = { ...d, settings: { ...d.settings, columns: 1 as const } }
+    expect(place(one)).toEqual(['000', '001'])
+    expect(deserialize(serialize(one))).toEqual(one)
+    expect(deserialize(serialize(d))).toEqual(d)
+  })
+  it('版1の文書は1段組として開く', () => {
+    const { columns: _c, columnGapMm: _g, columnRule: _r, ...settings } = DEFAULT_SETTINGS
+    const d = deserialize(JSON.stringify({ format: 'jdoc', version: 1, settings, paragraphs: [{ cells: ['あ'] }] }))
+    expect([d.version, d.settings.columns, getLayout(d).pageCount]).toEqual([2, 1, 1])
   })
 })

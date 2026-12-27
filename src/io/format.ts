@@ -20,7 +20,7 @@ function saveCell(c: Cell): SavedCell {
 }
 
 export const serialize = (doc: JDoc): string =>
-  JSON.stringify({ ...doc, paragraphs: doc.paragraphs.map((p) => ({ cells: p.cells.map(saveCell) })) })
+  JSON.stringify({ ...doc, paragraphs: doc.paragraphs.map((p) => ({ cells: p.cells.map(saveCell), ...(p.span && { span: true }) })) })
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
@@ -52,7 +52,7 @@ function loadCell(v: unknown): Cell {
   return { char, ruby: str('ruby'), okurigana: str('okurigana'), kaeriten: str('kaeriten'), borders }
 }
 
-export const LIMITS = { charsPerLine: [5, 80], linesPerPage: [5, 80], fontSizePt: [5, 72], margin: [0, 80] } as const
+export const LIMITS = { charsPerLine: [5, 80], linesPerPage: [5, 80], fontSizePt: [5, 72], margin: [0, 80], columnGapMm: [0, 30] } as const
 
 function loadSettings(v: unknown): DocSettings {
   if (!isObj(v)) fail('設定')
@@ -61,6 +61,9 @@ function loadSettings(v: unknown): DocSettings {
     typeof n === 'number' && n >= min && n <= max && (!int || Number.isInteger(n))
   if (!num(s.charsPerLine, LIMITS.charsPerLine, true)) fail('文字数')
   if (!num(s.linesPerPage, LIMITS.linesPerPage, true)) fail('行数')
+  if (s.columns !== 1 && s.columns !== 2) fail('段数')
+  if (!num(s.columnGapMm, LIMITS.columnGapMm, false)) fail('段の間隔')
+  if (typeof s.columnRule !== 'boolean') fail('段の間の線')
   if (!num(s.fontSizePt, LIMITS.fontSizePt, false)) fail('文字サイズ')
   if (!['horizontal', 'vertical'].includes(s.writingMode)) fail('縦書き・横書き')
   if (typeof s.fontFamily !== 'string' || !/^[^"\\\p{Cc}]{1,200}$/u.test(s.fontFamily)) fail('フォント')
@@ -71,7 +74,8 @@ function loadSettings(v: unknown): DocSettings {
   const { top, bottom, left, right } = s.marginMm
   if (![top, bottom, left, right].every((m) => num(m, LIMITS.margin, false))) fail('余白')
   return {
-    writingMode: s.writingMode, charsPerLine: s.charsPerLine, linesPerPage: s.linesPerPage, kinsoku: s.kinsoku,
+    writingMode: s.writingMode, charsPerLine: s.charsPerLine, linesPerPage: s.linesPerPage,
+    columns: s.columns, columnGapMm: s.columnGapMm, columnRule: s.columnRule, kinsoku: s.kinsoku,
     fontFamily: s.fontFamily, fontSizePt: s.fontSizePt, paper: s.paper, orientation: s.orientation,
     marginMm: { top, bottom, left, right },
   }
@@ -85,13 +89,14 @@ export function deserialize(text: string): JDoc {
     throw new FormatError('文書ファイルとして読み取れませんでした。')
   }
   if (!isObj(raw) || raw.format !== 'jdoc') throw new FormatError('このアプリの文書ファイル（.jdoc）ではありません。')
-  if (raw.version !== 1) throw new FormatError(`対応していないファイルの版です（version ${String(raw.version)}）。`)
+  // 版1には段組の設定が無い。既定値（1段組）で補う
+  if (raw.version !== 1 && raw.version !== 2) throw new FormatError(`対応していないファイルの版です（version ${String(raw.version)}）。`)
   if (!Array.isArray(raw.paragraphs) || raw.paragraphs.length === 0) fail('本文')
   return {
     format: 'jdoc',
-    version: 1,
+    version: 2,
     settings: loadSettings(raw.settings),
     paragraphs: raw.paragraphs.map((p: unknown) =>
-      isObj(p) && Array.isArray(p.cells) ? { cells: p.cells.map(loadCell) } : fail('段落')),
+      isObj(p) && Array.isArray(p.cells) ? { cells: p.cells.map(loadCell), ...(p.span === true && { span: true as const }) } : fail('段落')),
   }
 }

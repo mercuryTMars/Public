@@ -14,6 +14,8 @@ export interface Cell {
 /** 段落。Enter で区切られる単位。行への分割は layout.ts が計算する */
 export interface Paragraph {
   cells: Cell[]
+  /** 段抜き。二段組のとき、ページの先頭で両方の段を通して組む（題名や氏名の行）。1段組では働かない */
+  span?: true
 }
 
 export type WritingMode = 'horizontal' | 'vertical'
@@ -21,8 +23,13 @@ export type Paper = 'A4' | 'B5' | 'A3' | 'B4'
 
 export interface DocSettings {
   writingMode: WritingMode
+  /** 二段組では、どちらも1段あたりの数 */
   charsPerLine: number
   linesPerPage: number
+  columns: 1 | 2
+  columnGapMm: number
+  /** 段の間に線を引く */
+  columnRule: boolean
   kinsoku: boolean
   /** 'mincho'・'gothic'（標準の書体）、または端末のフォント名 */
   fontFamily: string
@@ -34,7 +41,7 @@ export interface DocSettings {
 
 export interface JDoc {
   format: 'jdoc'
-  version: 1
+  version: 2
   settings: DocSettings
   paragraphs: Paragraph[]
 }
@@ -63,6 +70,9 @@ export const DEFAULT_SETTINGS: DocSettings = {
   writingMode: 'horizontal',
   charsPerLine: 40,
   linesPerPage: 30,
+  columns: 1,
+  columnGapMm: 8,
+  columnRule: false,
   kinsoku: true,
   fontFamily: 'mincho',
   fontSizePt: 10.5,
@@ -73,12 +83,18 @@ export const DEFAULT_SETTINGS: DocSettings = {
 
 /** 漢文用の書式。行間を広げ、ルビ・送り仮名・返り点を読める大きさで置く。用紙・余白・フォントは変えない */
 export const KANBUN_SETTINGS = {
-  writingMode: 'vertical', charsPerLine: 20, linesPerPage: 12, fontSizePt: 18,
+  writingMode: 'vertical', charsPerLine: 20, linesPerPage: 12, columns: 1, fontSizePt: 18,
+} as const satisfies Partial<DocSettings>
+
+/** B4のプリント用の書式。横置き・縦書き・上下二段組 */
+export const B4_PRINT_SETTINGS = {
+  writingMode: 'vertical', charsPerLine: 30, linesPerPage: 50, columns: 2, columnGapMm: 8, fontSizePt: 10.5,
+  paper: 'B4', orientation: 'landscape', marginMm: { top: 11, bottom: 11, left: 15, right: 15 },
 } as const satisfies Partial<DocSettings>
 
 export const newDoc = (settings: DocSettings = DEFAULT_SETTINGS): JDoc => ({
   format: 'jdoc',
-  version: 1,
+  version: 2,
   settings,
   paragraphs: [{ cells: [] }],
 })

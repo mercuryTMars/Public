@@ -1,13 +1,13 @@
 import {
   useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
-  type Dispatch, type MouseEvent, type PointerEvent, type Ref,
+  type Dispatch, type MouseEvent, type PointerEvent, type ReactNode, type Ref,
 } from 'react'
 import { flushSync } from 'react-dom'
 import { textToCells } from '../model/edit'
-import { getLayout, lineEndUnit, posToVisual, visualToPos } from '../model/layout'
+import { frameToPos, getLayout, lineEndUnit, posToVisual } from '../model/layout'
 import { comparePos, type JDoc, type Pos } from '../model/types'
 import { applyInsert, selectionOf, type Action, type EditorState } from '../state/editor'
-import { geometry } from './geometry'
+import { frameGeometry, geometry } from './geometry'
 import { Page, type Highlight } from './Page'
 import { useBorderDrag } from './useBorderDrag'
 
@@ -16,19 +16,28 @@ const NONE: Highlight[] = []
 /** 範囲を行ごとの帯に分け、ページ番号ごとにまとめる */
 function highlightsFor(doc: JDoc, a: Pos, b: Pos, kind: Highlight['kind']) {
   const out = new Map<number, Highlight[]>()
-  const { lines } = getLayout(doc)
-  const n = doc.settings.linesPerPage
+  const { lines, frames } = getLayout(doc)
   const from = posToVisual(doc, a)
   const to = posToVisual(doc, b)
   for (let i = from.line; i <= to.line; i++) {
     // 空行を含む選択が見えるよう、改行の分として半マス足す
     const end = i === to.line ? to.unit : Math.max(lineEndUnit(doc, lines[i]), 1)
-    const h = { line: i % n, from: i === from.line ? from.unit : 0, to: end, kind }
+    const { frame, local } = lines[i]
+    const h = { frame, line: local, from: i === from.line ? from.unit : 0, to: end, kind }
     if (h.to <= h.from) continue
-    const page = Math.floor(i / n)
+    const { page } = frames[frame]
     out.set(page, [...(out.get(page) ?? []), h])
   }
   return out
+}
+
+/** 用紙の余白や段の間を押したときに、最も近い段を選ぶ */
+function nearestArea(paper: HTMLElement, e: MouseEvent): HTMLElement {
+  const far = (el: HTMLElement) => {
+    const r = el.getBoundingClientRect()
+    return Math.hypot(Math.max(r.top - e.clientY, e.clientY - r.bottom, 0), Math.max(r.left - e.clientX, e.clientX - r.right, 0))
+  }
+  return [...paper.querySelectorAll<HTMLElement>('[data-area]')].reduce((a, b) => (far(b) < far(a) ? b : a))
 }
 
 export interface EditorHandle { focus: () => void }
@@ -75,12 +84,13 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
     return sel ? highlightsFor(view.doc, sel[0], sel[1], 'selection') : new Map<number, Highlight[]>()
   }, [view, caret, anchor])
 
-  const { linesPerPage, charsPerLine } = settings
-  const { pageCount } = getLayout(view.doc)
+  const { lines, frames, pageCount } = getLayout(view.doc)
   const vis = posToVisual(view.doc, view.caret)
-  const caretPage = Math.floor(vis.line / linesPerPage)
-  const caretLine = vis.line % linesPerPage
-  const caretSlot = Math.min(vis.unit >> 1, charsPerLine - 1)
+  const { frame: caretFrame, local: caretLine } = lines[vis.line]
+  const { page: caretPage, chars } = frames[caretFrame]
+  const fg = frameGeometry(g, frames[caretFrame])
+  const caretSlot = Math.min(vis.unit >> 1, chars - 1)
+  const current = useMemo(() => ({ frame: caretFrame, line: caretLine, slot: caretSlot }), [caretFrame, caretLine, caretSlot])
 
   // 画面の近くにあるページだけを描画する
   useEffect(() => {
@@ -115,19 +125,21 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
     caretEl.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [vis.line, vis.unit, settings])
 
-  /** 用紙の外を指していても、最も近いページの位置に直す */
+  /** 段の外を指していても、最も近い段の位置に直す */
   const posAt = (e: MouseEvent): Pos => {
-    let best = { page: 0, dist: Infinity, rect: new DOMRect() }
+    let best = { frame: 0, dist: Infinity, rect: new DOMRect() }
     scroller.current!.querySelectorAll<HTMLElement>('[data-area]').forEach((el) => {
       const rect = el.getBoundingClientRect()
-      const dist = Math.max(rect.top - e.clientY, e.clientY - rect.bottom, 0)
-      if (dist < best.dist) best = { page: Number(el.dataset.area), dist, rect }
+      const dist = Math.hypot(Math.max(rect.top - e.clientY, e.clientY - rect.bottom, 0), Math.max(rect.left - e.clientX, e.clientX - rect.right, 0))
+      if (dist < best.dist) best = { frame: Number(el.dataset.area), dist, rect }
     })
-    const x = ((e.clientX - best.rect.left) / best.rect.width) * g.cols
-    const y = ((e.clientY - best.rect.top) / best.rect.height) * g.rows
-    const line = Math.floor(g.vertical ? linesPerPage - x : y)
+    const target = getLayout(doc).frames[best.frame]
+    const { cols, rows } = frameGeometry(g, target)
+    const x = ((e.clientX - best.rect.left) / best.rect.width) * cols
+    const y = ((e.clientY - best.rect.top) / best.rect.height) * rows
+    const line = Math.floor(g.vertical ? cols - x : y)
     const along = (g.vertical ? y : x) * 2
-    return visualToPos(doc, best.page * linesPerPage + Math.max(0, Math.min(linesPerPage - 1, line)), Math.max(0, along))
+    return frameToPos(doc, best.frame, Math.max(0, Math.min(target.capacity - 1, line)), Math.max(0, along))
   }
 
   const onPointerDown = (e: PointerEvent) => {
@@ -137,7 +149,10 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
     if (composing) return
     focus()
     e.currentTarget.setPointerCapture(e.pointerId)
-    if (s.mode === 'border') return border.down(e, Number(paper.dataset.paper))
+    if (s.mode === 'border') {
+      const area = (e.target as HTMLElement).closest<HTMLElement>('[data-area]') ?? nearestArea(paper, e)
+      return border.down(e, Number(area.dataset.area))
+    }
     selecting.current = true
     dispatch({ type: 'caret', pos: posAt(e), extend: e.shiftKey })
   }
@@ -173,7 +188,7 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
     if (text) dispatch({ type: 'insert', parts: textToCells(text) })
   }
 
-  const caretLeft = g.vertical ? (linesPerPage - 1 - caretLine) * g.cw : (vis.unit / 2) * g.pitch
+  const caretLeft = g.vertical ? (fg.cols - 1 - caretLine) * g.cw : (vis.unit / 2) * g.pitch
   const caretTop = g.vertical ? (vis.unit >> 1) * g.pitch : caretLine * g.ch
   const inset = Math.max(0, (g.leading - g.fontPx * 1.3) / 2)
   const len = g.leading - inset * 2
@@ -183,15 +198,38 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
   // 横書きでは行の下端に合わせ、縦書きでは行の横に離して置く。
   // 縦書きの位置は変換の始まりで決め、文字が増えても動かさない（候補ウィンドウの追従の遅れで重なるため）
   const start = view.from ? posToVisual(view.doc, view.from) : vis
-  const startsHere = start.line >= caretPage * linesPerPage
+  const startLine = lines[start.line]
+  const startsHere = startLine.frame === caretFrame
   const inputPos = {
-    page: caretPage,
+    frame: caretFrame,
     left: g.vertical ? caretLeft : start.line === vis.line ? (start.unit / 2) * g.pitch : 0,
     bottom: g.vertical ? (startsHere ? (start.unit >> 1) + 1 : 1) * g.pitch : caretTop + g.leading,
     // 行をまたぐ変換では、始まりの行の右側まで避ける
     column: g.vertical
-      ? { left: caretLeft, right: (startsHere ? (linesPerPage - (start.line % linesPerPage)) * g.cw : g.areaW) }
+      ? { left: caretLeft, right: (startsHere ? (fg.cols - startLine.local) * g.cw : fg.areaW) }
       : null,
+  }
+
+  const overlay: { frame: number; node: ReactNode }[] = []
+  if (s.mode === 'text') {
+    overlay.push({ frame: caretFrame, node: (
+      <div key="caret" ref={caretEl} data-caret
+        className={`no-print pointer-events-none absolute ${focused ? 'caret' : 'opacity-40'} ${overwrite ? 'bg-red-600' : 'bg-blue-700'}`}
+        style={{
+          scrollMargin: 60,
+          ...(!g.vertical ? { left: caretLeft - 1, top: caretTop + inset, width: 2, height: len }
+            : midSlot ? { left: caretLeft + g.cw / 2 - 1, top: caretTop, width: 2, height: g.pitch }
+              : { left: caretLeft + inset, top: caretTop - 1, width: len, height: 2 }),
+        }} />
+    ) })
+  }
+  if (border.preview) {
+    const { frame, rect } = border.preview
+    overlay.push({ frame, node: (
+      <div key="box" className="no-print pointer-events-none absolute border-2 border-red-500" style={{
+        left: rect.x0 * g.cw, top: rect.y0 * g.ch, width: (rect.x1 - rect.x0) * g.cw, height: (rect.y1 - rect.y0) * g.ch,
+      }} />
+    ) })
   }
 
   return (
@@ -201,26 +239,8 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
       <div className="print-root mx-auto flex w-fit flex-col gap-12" style={{ zoom: printing ? 1 : zoom, cursor: s.mode === 'border' ? 'crosshair' : 'text', touchAction: s.mode === 'border' ? 'none' : undefined }} data-pages>
         {Array.from({ length: pageCount }, (_, i) => (
           <Page key={i} doc={view.doc} page={i} g={g} active={printing || visible.has(i) || i === caretPage} showGrid={showGrid}
-            highlights={highlights.get(i) ?? NONE}
-            currentLine={i === caretPage ? caretLine : null} currentSlot={i === caretPage ? caretSlot : null}>
-            {i === caretPage && s.mode === 'text' && (
-              <div ref={caretEl} data-caret
-                className={`no-print pointer-events-none absolute ${focused ? 'caret' : 'opacity-40'} ${overwrite ? 'bg-red-600' : 'bg-blue-700'}`}
-                style={{
-                  scrollMargin: 60,
-                  ...(!g.vertical ? { left: caretLeft - 1, top: caretTop + inset, width: 2, height: len }
-                    : midSlot ? { left: caretLeft + g.cw / 2 - 1, top: caretTop, width: 2, height: g.pitch }
-                      : { left: caretLeft + inset, top: caretTop - 1, width: len, height: 2 }),
-                }} />
-            )}
-            {border.preview?.page === i && (
-              <div className="no-print pointer-events-none absolute border-2 border-red-500" style={{
-                left: border.preview.rect.x0 * g.cw, top: border.preview.rect.y0 * g.ch,
-                width: (border.preview.rect.x1 - border.preview.rect.x0) * g.cw,
-                height: (border.preview.rect.y1 - border.preview.rect.y0) * g.ch,
-              }} />
-            )}
-          </Page>
+            highlights={highlights.get(i) ?? NONE} current={i === caretPage ? current : null}
+            overlay={i === caretPage || frames[border.preview?.frame ?? -1]?.page === i ? overlay : undefined} />
         ))}
       </div>
       {/* 縦書きでは文字を最小にして、文節を移っても候補ウィンドウが横へ動かないようにする */}
@@ -232,7 +252,7 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
 
 interface InputProps {
   inputRef: Ref<HTMLTextAreaElement> & { current: HTMLTextAreaElement | null }
-  pos: { page: number; left: number; bottom: number; column: { left: number; right: number } | null }
+  pos: { frame: number; left: number; bottom: number; column: { left: number; right: number } | null }
   fontPx: number
   readOnly: boolean
   onFocusChange: (f: boolean) => void
@@ -251,7 +271,7 @@ const SIDE_GAP = 56
 function InputBox({ inputRef, pos, fontPx, readOnly, onFocusChange, take, setComposing }: InputProps) {
   useLayoutEffect(() => {
     const place = () => {
-      const area = document.querySelector(`[data-area="${pos.page}"]`)
+      const area = document.querySelector(`[data-area="${pos.frame}"]`)
       const el = inputRef.current
       if (!area || !el) return
       const r = area.getBoundingClientRect()

@@ -13,7 +13,10 @@ export interface EditResult {
 const withParagraphs = (doc: JDoc, paragraphs: Paragraph[]): JDoc => ({ ...doc, paragraphs })
 
 export function replaceParagraph(doc: JDoc, p: number, ...next: Paragraph[]): JDoc {
-  return withParagraphs(doc, [...doc.paragraphs.slice(0, p), ...next, ...doc.paragraphs.slice(p + 1)])
+  // 段抜きの指定は、置き換えた先頭の段落が引き継ぐ
+  const [first, ...rest] = next
+  const kept = doc.paragraphs[p].span ? { ...first, span: true as const } : first
+  return withParagraphs(doc, [...doc.paragraphs.slice(0, p), kept, ...rest, ...doc.paragraphs.slice(p + 1)])
 }
 
 export const mergeBorders = (a: Borders, b: Borders): Borders =>
@@ -72,10 +75,12 @@ export function insertCells(doc: JDoc, pos: Pos, parts: Cell[][], overwrite: boo
   }
   const tail = cells.splice(pos.o)
   putCells(cells, pos.o, parts[0], false, vis.start)
-  const middle = parts.slice(1, -1).map((c) => ({ cells: c }))
+  // 段抜きの行の途中で改行したときは後ろにも引き継ぎ、行末で改行したときは普通の段落に戻す
+  const span = doc.paragraphs[pos.p].span && tail.length > 0 ? { span: true as const } : {}
+  const middle = parts.slice(1, -1).map((c) => ({ cells: c, ...span }))
   const last = parts[parts.length - 1]
   return {
-    doc: replaceParagraph(doc, pos.p, { cells }, ...middle, { cells: [...last, ...tail] }),
+    doc: replaceParagraph(doc, pos.p, { cells }, ...middle, { cells: [...last, ...tail], ...span }),
     pos: { p: pos.p + parts.length - 1, o: last.length },
   }
 }
@@ -104,7 +109,7 @@ export function mapRange(doc: JDoc, a: Pos, b: Pos, fn: (c: Cell) => Cell): JDoc
     if (p < s.p || p > e.p) return par
     const from = p === s.p ? s.o : 0
     const to = p === e.p ? e.o : par.cells.length
-    return from >= to ? par : { cells: par.cells.map((c, i) => (i >= from && i < to ? fn(c) : c)) }
+    return from >= to ? par : { ...par, cells: par.cells.map((c, i) => (i >= from && i < to ? fn(c) : c)) }
   }))
 }
 
@@ -115,7 +120,7 @@ export function deleteRange(doc: JDoc, a: Pos, b: Pos, overwrite: boolean): Edit
   if (overwrite) return { doc: mapRange(doc, s, e, blank), pos }
   const cells = [...doc.paragraphs[s.p].cells.slice(0, s.o), ...doc.paragraphs[e.p].cells.slice(e.o)]
   return {
-    doc: withParagraphs(doc, [...doc.paragraphs.slice(0, s.p), { cells }, ...doc.paragraphs.slice(e.p + 1)]),
+    doc: withParagraphs(doc, [...doc.paragraphs.slice(0, s.p), { ...doc.paragraphs[s.p], cells }, ...doc.paragraphs.slice(e.p + 1)]),
     pos,
   }
 }
@@ -151,6 +156,13 @@ export function enter(doc: JDoc, pos: Pos, overwrite: boolean): EditResult {
     doc: p < doc.paragraphs.length ? doc : withParagraphs(doc, [...doc.paragraphs, { cells: [] }]),
     pos: { p, o: 0 },
   }
+}
+
+/** 範囲にかかる段落の段抜きを切り替える */
+export function setSpan(doc: JDoc, a: Pos, b: Pos, on: boolean): JDoc {
+  const [s, e] = order(a, b)
+  return withParagraphs(doc, doc.paragraphs.map((par, p) =>
+    p < s.p || p > e.p || !!par.span === on ? par : on ? { ...par, span: true } : { cells: par.cells }))
 }
 
 /** プレーンテキスト化。途中の空マスは全角スペース、行末の空マスは捨てる */
