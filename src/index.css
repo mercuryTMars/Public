@@ -1,0 +1,28 @@
+@import "tailwindcss";
+
+html, body, #root { height: 100%; }
+body { overflow: hidden; font-family: "Noto Sans CJK JP", "Noto Sans JP", "Hiragino Sans", "Yu Gothic", sans-serif; }
+
+.tate { writing-mode: vertical-rl; text-orientation: upright; }
+.cell { position: absolute; display: flex; align-items: center; justify-content: center; white-space: pre; user-select: none; }
+/* 縦書きの半角は横向きに組む（1マスに2文字並ぶ縦中横） */
+.tate .cell-half { writing-mode: horizontal-tb; }
+/* 縦中横で1マスにまとめた半角2〜4文字。全角1文字の幅に縮める */
+.combined { flex: none; writing-mode: horizontal-tb; white-space: pre; }
+
+.caret { animation: blink 1.1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+
+.tool { @apply flex items-center gap-1 rounded-sm border border-transparent px-1.5 py-1 text-xs whitespace-nowrap hover:border-stone-400 hover:bg-white disabled:opacity-40; }
+.field { @apply w-full rounded-sm border border-stone-400 bg-white px-1.5 py-1 text-sm; }
+.btn { @apply rounded-sm border border-stone-400 bg-stone-50 px-2 py-1 text-xs hover:bg-white disabled:opacity-40; }
+.tool-on { @apply border-stone-500 bg-amber-100; }
+
+@media print {
+  html, body, #root { height: auto; }
+  body { overflow: visible; }
+  .no-print { display: none !important; }
+  .print-root { display: block !important; height: auto !important; overflow: visible !important; padding: 0 !important; background: none !important; }
+  .paper { box-shadow: none !important; overflow: hidden; break-after: page; break-inside: avoid; }
+  .paper:last-child { break-after: auto; }
+}
