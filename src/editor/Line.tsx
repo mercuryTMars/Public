@@ -1,6 +1,6 @@
-import { memo, type CSSProperties } from 'react'
+import { memo, useLayoutEffect, useRef, type CSSProperties } from 'react'
 import { groupRange, groupRubyAt, type GroupRuby } from '../model/ruby'
-import { isHalf } from '../model/text'
+import { isCombined, isHalf } from '../model/text'
 import type { Cell } from '../model/types'
 
 interface Props {
@@ -75,6 +75,22 @@ function Notes({ cell, group, inGroup, tailNote, vertical, pitch, leading, fontP
   )
 }
 
+/** 縦中横で1マスにまとめた文字。字の幅は書体で違うため、実際の幅を測って全角1文字の幅に収める */
+function Combined({ text }: { text: string }) {
+  const ref = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    const fit = () => {
+      const el = ref.current
+      // 行の高さは文字サイズと同じなので、高さが全角1文字の幅になる
+      if (el) el.style.transform = `scaleX(${Math.min(1, el.offsetHeight / Math.max(1, el.offsetWidth))})`
+    }
+    fit()
+    document.fonts.addEventListener('loadingdone', fit)
+    return () => document.fonts.removeEventListener('loadingdone', fit)
+  })
+  return <span ref={ref} className="combined">{text}</span>
+}
+
 export const LineView = memo(function LineView(props: Props) {
   const { cells, start, end, cols, vertical, offset, pitch, leading, fontPx } = props
   const out = []
@@ -98,7 +114,7 @@ export const LineView = memo(function LineView(props: Props) {
     }
     out.push(
       <span key={i} className={half ? 'cell cell-half' : 'cell'} style={style}>
-        {char}
+        {isCombined(char) ? <Combined text={char} /> : char}
         {notes && <Notes cell={cell} group={group} inGroup={inGroup} tailNote={!!group && !!cells[group.end - 1].okurigana} vertical={vertical} pitch={pitch} leading={leading} fontPx={fontPx} />}
       </span>,
     )

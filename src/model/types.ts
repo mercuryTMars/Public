@@ -2,7 +2,7 @@ export type LineStyle = 'solid' | 'dashed' | 'double' | 'thick'
 export type Side = 'top' | 'bottom' | 'left' | 'right'
 export type Borders = Record<Side, LineStyle | null>
 
-/** 本文1文字。全角は1マス、半角は半マスを占める。空マスは char: ''（全角幅） */
+/** 本文1文字。全角は1マス、半角は半マスを占める。空マスは char: ''（全角幅）。縦中横では半角2〜4文字を1マスにまとめて持つ */
 export interface Cell {
   char: string
   ruby: string
@@ -43,7 +43,7 @@ export interface DocSettings {
 
 export interface JDoc {
   format: 'jdoc'
-  version: 3
+  version: 4
   settings: DocSettings
   paragraphs: Paragraph[]
 }
@@ -96,7 +96,7 @@ export const B4_PRINT_SETTINGS = {
 
 export const newDoc = (settings: DocSettings = DEFAULT_SETTINGS): JDoc => ({
   format: 'jdoc',
-  version: 3,
+  version: 4,
   settings,
   paragraphs: [{ cells: [] }],
 })

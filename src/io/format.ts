@@ -3,7 +3,7 @@ import {
   type Borders, type Cell, type DocSettings, type JDoc,
 } from '../model/types'
 import { MAX_GROUP } from '../model/ruby'
-import { splitChars } from '../model/text'
+import { isCombined, splitChars } from '../model/text'
 
 /** 保存形式。属性のない文字は文字列だけ、属性があればオブジェクトで書く */
 type SavedCell = string | { char: string; ruby?: string; okurigana?: string; kaeriten?: string; borders?: Partial<Borders>; group?: [number, number] }
@@ -34,7 +34,7 @@ function loadCell(v: unknown): Cell {
   const src = typeof v === 'string' ? { char: v } : v
   if (!isObj(src) || typeof src.char !== 'string') fail('文字')
   const { char } = src
-  if (char !== '' && splitChars(char).length !== 1) fail('1マスに複数の文字')
+  if (char !== '' && !isCombined(char) && splitChars(char).length !== 1) fail('1マスに複数の文字')
   if (typeof v === 'string') return char ? makeCell(char) : EMPTY_CELL
   const str = (k: 'ruby' | 'okurigana' | 'kaeriten') => {
     const s = src[k] ?? ''
@@ -97,12 +97,12 @@ export function deserialize(text: string): JDoc {
     throw new FormatError('文書ファイルとして読み取れませんでした。')
   }
   if (!isObj(raw) || raw.format !== 'jdoc') throw new FormatError('このアプリの文書ファイル（.jdoc）ではありません。')
-  // 版1には段組の設定が無く、既定値（1段組）で補う。版2には熟語のルビが無い
-  if (![1, 2, 3].includes(raw.version as number)) throw new FormatError(`対応していないファイルの版です（version ${String(raw.version)}）。`)
+  // 版1には段組の設定が無く、既定値（1段組）で補う。版2には熟語のルビ、版3には縦中横のまとまりが無い
+  if (![1, 2, 3, 4].includes(raw.version as number)) throw new FormatError(`対応していないファイルの版です（version ${String(raw.version)}）。`)
   if (!Array.isArray(raw.paragraphs) || raw.paragraphs.length === 0) fail('本文')
   return {
     format: 'jdoc',
-    version: 3,
+    version: 4,
     settings: loadSettings(raw.settings),
     paragraphs: raw.paragraphs.map((p: unknown) =>
       isObj(p) && Array.isArray(p.cells) ? { cells: p.cells.map(loadCell), ...(p.span === true && { span: true as const }) } : fail('段落')),

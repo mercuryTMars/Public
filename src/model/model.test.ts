@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { deserialize, serialize } from '../io/format'
-import { initialState, reducer } from '../state/editor'
+import { annotationTarget, initialState, reducer } from '../state/editor'
 import { collectEdges, mergeEdges, setEdge, setRect, setWritingMode } from './borders'
 import { backspace, cellsToText, countChars, deleteForward, deleteRange, enter, insertText, mapRange, setSpan, textToCells } from './edit'
 import { frameToPos, getLayout, posToVisual, visualToPos } from './layout'
+import { combine, combinedAt, separate } from './combine'
 import { groupRange, groupRubyAt } from './ruby'
 import { splitChars } from './text'
 import { DEFAULT_SETTINGS, KANBUN_SETTINGS, newDoc, type JDoc } from './types'
@@ -151,7 +152,7 @@ describe('保存形式', () => {
   })
   it('不正なファイルを拒否する', () => {
     const base = JSON.parse(serialize(make('あ')))
-    for (const bad of ['x', '{}', { ...base, version: 4 }, { ...base, paragraphs: [] },
+    for (const bad of ['x', '{}', { ...base, version: 5 }, { ...base, paragraphs: [] },
       { ...base, paragraphs: [{ cells: ['あい'] }] }, { ...base, paragraphs: [{ cells: [{ char: 'あ', borders: { top: 'x' } }] }] },
       { ...base, settings: { ...base.settings, charsPerLine: 0 } }])
       expect(() => deserialize(typeof bad === 'string' ? bad : JSON.stringify(bad))).toThrow()
@@ -233,7 +234,7 @@ describe('二段組', () => {
   it('版1の文書は1段組として開く', () => {
     const { columns: _c, columnGapMm: _g, columnRule: _r, ...settings } = DEFAULT_SETTINGS
     const d = deserialize(JSON.stringify({ format: 'jdoc', version: 1, settings, paragraphs: [{ cells: ['あ'] }] }))
-    expect([d.version, d.settings.columns, getLayout(d).pageCount]).toEqual([3, 1, 1])
+    expect([d.version, d.settings.columns, getLayout(d).pageCount]).toEqual([4, 1, 1])
   })
 })
 
@@ -271,5 +272,41 @@ describe('熟語のルビ', () => {
     const s = reducer(initialState(grouped('気色', 0, 2, 'けしき')), { type: 'annotate', at: { p: 0, o: 1 }, values: [{ ruby: 'いろ' }] })
     expect(cells(s.doc)[1]).toMatchObject({ char: '色', ruby: 'いろ' })
     expect(groupRange(cells(s.doc), 0)).toBeNull()
+  })
+})
+
+describe('縦中横', () => {
+  const at = (o: number) => ({ p: 0, o })
+  it('半角3文字が1マスに収まり、文字数は3のまま、解除で元に戻る', () => {
+    const d = make('ｐ258頁')
+    const r = combine(d, at(1), at(4))!
+    expect(r.pos).toEqual(at(2))
+    expect(getLayout(r.doc).lines[0].cols).toEqual([0, 2, 4])
+    expect([countChars(r.doc), text(r.doc)]).toEqual([5, 'ｐ258頁'])
+    expect(combinedAt(r.doc, at(2), at(2))).toEqual(at(1))
+    expect(separate(r.doc, at(1)).doc).toEqual(d)
+  })
+  it('全角、空白、1文字、5文字以上はまとめない', () => {
+    expect([combine(make('２５８'), at(0), at(3)), combine(make('2 8'), at(0), at(3)), combine(make('2'), at(0), at(1)),
+      combine(make('12345'), at(0), at(5))]).toEqual([null, null, null, null])
+  })
+  it('1回で消え、保存で往復する', () => {
+    const { doc } = combine(insertText(newDoc(), at(0), '258', false).doc, at(0), at(3))!
+    expect(deserialize(serialize(doc))).toEqual(doc)
+    expect(backspace(doc, at(1), false).doc.paragraphs[0].cells).toEqual([])
+  })
+})
+
+describe('訓点の対象', () => {
+  const target = (a: [number, number], c: [number, number]) =>
+    annotationTarget({ doc: make('ab\n\n258'), anchor: { p: a[0], o: a[1] }, caret: { p: c[0], o: c[1] } })
+  it('段落の末尾から選択しても、必ず文字のある位置から始まる', () => {
+    expect(target([0, 2], [2, 3])).toEqual([{ p: 2, o: 0 }, { p: 2, o: 3 }])
+    expect(target([2, 1], [0, 2])).toEqual([{ p: 2, o: 0 }, { p: 2, o: 1 }])
+    expect(target([0, 1], [2, 1])).toEqual([{ p: 0, o: 1 }, { p: 2, o: 1 }])
+  })
+  it('改行だけの選択では対象なし', () => {
+    expect(target([0, 2], [1, 0])).toBeNull()
+    expect(target([0, 2], [2, 0])).toBeNull()
   })
 })

@@ -1,4 +1,5 @@
 import { setEdge, setRect, setWritingMode, type Edge, type Rect } from '../model/borders'
+import { combine, combinedAt, separate } from '../model/combine'
 import {
   backspace, deleteForward, deleteRange, enter, insertCells, mapRange, order, setSpan, type EditResult,
 } from '../model/edit'
@@ -37,7 +38,7 @@ export type Action =
   | { type: 'load'; doc: JDoc; dirty?: boolean }
   | { type: 'saved'; doc: JDoc }
   | { type: 'insert'; parts: Cell[][] }
-  | { type: 'enter' | 'backspace' | 'delete' | 'deleteSelection' | 'undo' | 'redo' | 'selectAll' }
+  | { type: 'enter' | 'backspace' | 'delete' | 'deleteSelection' | 'undo' | 'redo' | 'selectAll' | 'combine' }
   | { type: 'caret'; pos: Pos; extend: boolean }
   | { type: 'move'; move: Move; extend: boolean }
   | { type: 'settings'; patch: Partial<DocSettings> }
@@ -61,7 +62,13 @@ export const selectionOf = (s: Pick<EditorState, 'caret' | 'anchor'>): [Pos, Pos
 /** 訓点の対象。選択範囲、なければカーソル直後の文字、それもなければ直前の文字 */
 export function annotationTarget(s: Pick<EditorState, 'doc' | 'caret' | 'anchor'>): [Pos, Pos] | null {
   const sel = selectionOf(s)
-  if (sel) return sel
+  if (sel) {
+    // 段落の末尾から選択を始めると先頭に文字が無いので、範囲内で次に文字のある位置から始める
+    let [from] = sel
+    const to = sel[1]
+    while (from.p < to.p && from.o >= s.doc.paragraphs[from.p].cells.length) from = { p: from.p + 1, o: 0 }
+    return comparePos(from, to) < 0 ? [from, to] : null
+  }
   const { p, o } = s.caret
   const { cells } = s.doc.paragraphs[p]
   const i = cells[o]?.char ? o : cells[o - 1]?.char ? o - 1 : -1
@@ -216,6 +223,12 @@ export function reducer(s: EditorState, a: Action): EditorState {
       const base = s.strokeBase
       const done = { ...s, strokeBase: null }
       return base === s.doc ? done : commit({ ...done, doc: base }, { doc: s.doc, pos: clampPos(s.doc, s.caret) })
+    }
+    case 'combine': {
+      const [a0, b0] = selectionOf(s) ?? [s.caret, s.caret]
+      const at = combinedAt(s.doc, a0, b0)
+      const r = at ? separate(s.doc, at) : combine(s.doc, a0, b0)
+      return r ? commit(s, r) : s
     }
     case 'span': {
       const [a0, b0] = selectionOf(s) ?? [s.caret, s.caret]

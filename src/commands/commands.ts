@@ -4,8 +4,9 @@ import {
   Settings2, SquareDashedMousePointer, Undo2,
 } from 'lucide-react'
 import type { Dispatch } from 'react'
+import { combine, combinedAt } from '../model/combine'
 import { B4_PRINT_SETTINGS, KANBUN_SETTINGS, type DocSettings, type LineStyle } from '../model/types'
-import type { Action, EditorState } from '../state/editor'
+import { selectionOf, type Action, type EditorState } from '../state/editor'
 
 export type DialogName = 'settings' | 'ruby' | 'count' | 'shortcuts'
 export type PaletteTab = 'border' | 'kanbun' | 'style'
@@ -58,6 +59,8 @@ export function buildCommands(c: CommandContext) {
     (Object.keys(preset) as (keyof DocSettings)[]).every((k) => JSON.stringify(settings[k]) === JSON.stringify(preset[k]))
   const twoColumns = settings.columns === 2
   const spanned = s.doc.paragraphs[s.caret.p].span === true
+  const [from, to] = selectionOf(s) ?? [s.caret, s.caret]
+  const combined = combinedAt(s.doc, from, to) !== null
   const palette = (tab: PaletteTab) => () => { c.setPaletteOpen(true); c.setPaletteTab(tab) }
 
   const commands = {
@@ -86,6 +89,11 @@ export function buildCommands(c: CommandContext) {
       run: () => (c.hasTarget ? c.openDialog('ruby') : c.notify('ルビを付ける文字を選択してください。')),
     },
     kanbun: { label: '送り仮名・返り点...', run: palette('kanbun') },
+
+    combine: {
+      label: '縦中横（半角を1マスにまとめる）', checked: combined,
+      run: () => (combined || combine(s.doc, from, to) ? dispatch({ type: 'combine' }) : c.notify('1マスにまとめる半角の数字や英字を、2〜4文字選択してください。')),
+    },
 
     direction: {
       label: vertical ? '横書きにする' : '縦書きにする', short: vertical ? '横書きへ' : '縦書きへ', icon: ArrowRightLeft,
@@ -148,7 +156,7 @@ export const buildMenus = (c: Commands): Menu[] => [
   { title: 'ファイル', key: 'F', items: [c.new, c.open, null, c.save, c.saveAs, null, c.print] },
   { title: '編集', key: 'E', items: [c.undo, c.redo, null, c.cut, c.copy, c.paste, c.selectAll, null, c.overwrite] },
   { title: '表示', key: 'V', items: [c.grid, c.palette, null, ...c.zoom] },
-  { title: '挿入', key: 'I', items: [c.ruby, c.kanbun] },
+  { title: '挿入', key: 'I', items: [c.ruby, c.kanbun, null, c.combine] },
   { title: '書式', key: 'O', items: [c.direction, c.settings, c.kinsoku, null, c.columns, c.span, null, c.kanbunStyle, c.b4Style, null, c.mincho, c.gothic, c.kyokasho, null, c.docStyle] },
   { title: '罫線', key: 'K', items: [c.border, null, c.pen, c.box, c.eraser, null, ...c.styles, null, c.frame, c.frameGrid, c.frameClear] },
   { title: 'ツール', key: 'T', items: [c.count, c.shortcuts] },
@@ -156,7 +164,7 @@ export const buildMenus = (c: Commands): Menu[] => [
 
 /** 本文を右クリックしたときのメニュー */
 export const buildContextMenu = (c: Commands): Menu['items'] => [
-  c.cut, c.copy, c.paste, null, c.selectAll, null, c.ruby, c.kanbun, null, c.frame, c.frameClear,
+  c.cut, c.copy, c.paste, null, c.selectAll, null, c.ruby, c.kanbun, c.combine, null, c.frame, c.frameClear,
 ]
 
 /** Ctrl との組み合わせ */

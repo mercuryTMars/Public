@@ -1,5 +1,5 @@
 import { getLayout, posToVisual } from './layout'
-import { isHalf, splitChars, widthOf } from './text'
+import { isCombined, isHalf, splitChars, widthOf } from './text'
 import {
   comparePos, EMPTY_CELL, hasBorders, makeCell, NO_BORDERS,
   type Borders, type Cell, type JDoc, type Paragraph, type Pos,
@@ -174,4 +174,4 @@ export const cellsToText = (parts: Cell[][]): string =>
   }).join('\n')
 
 export const countChars = (doc: JDoc): number =>
-  doc.paragraphs.reduce((n, { cells }) => cells.reduce((m, c) => m + (c.char ? 1 : 0), n), 0)
+  doc.paragraphs.reduce((n, { cells }) => cells.reduce((m, c) => m + (isCombined(c.char) ? c.char.length : c.char ? 1 : 0), n), 0)

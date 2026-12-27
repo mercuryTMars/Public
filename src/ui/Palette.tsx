@@ -144,6 +144,7 @@ function KanbunPanel({ s, dispatch, c, refocus }: Props) {
         </div>
         <p className="mt-1 text-xs text-stone-600">一・上・甲・天のあとにレを押すと「一レ」のように重ねます。</p>
       </fieldset>
+      <CommandButton it={{ ...c.combine, label: '縦中横（1マスにまとめる）' }} />
       {g.leading < g.fontPx * 1.8 && (
         <p className="border border-amber-600 bg-amber-50 p-1.5 text-xs text-amber-900">
           行間が狭いため、ルビや訓点が隣の行に近づきます。行数を減らすか、書式メニューの「漢文用の書式」を選ぶと読みやすくなります。
