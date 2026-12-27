@@ -1,0 +1,166 @@
+import { describe, expect, it } from 'vitest'
+import { deserialize, serialize } from '../io/format'
+import { collectEdges, mergeEdges, setEdge, setRect, setWritingMode } from './borders'
+import { backspace, cellsToText, countChars, deleteForward, deleteRange, enter, insertText, mapRange } from './edit'
+import { getLayout, posToVisual, visualToPos } from './layout'
+import { splitChars } from './text'
+import { DEFAULT_SETTINGS, newDoc, type JDoc } from './types'
+
+const make = (text: string, over: Partial<JDoc['settings']> = {}) =>
+  insertText(newDoc({ ...DEFAULT_SETTINGS, charsPerLine: 5, linesPerPage: 5, ...over }), { p: 0, o: 0 }, text, false).doc
+const rows = (d: JDoc) => getLayout(d).lines.map((l) =>
+  d.paragraphs[l.p].cells.slice(l.start, l.end).map((c) => c.char || '□').join(''))
+const text = (d: JDoc) => cellsToText(d.paragraphs.map((p) => p.cells))
+const edges = (d: JDoc, page = 0) => collectEdges(d, page).map(({ edge: e }) => `${e.dir}${e.x},${e.y}`).sort()
+
+describe('文字の単位', () => {
+  it('サロゲートペア・異体字・結合濁点を分割しない', () => {
+    expect(splitChars('𠮷葛󠄀か\u3099')).toHaveLength(3)
+  })
+  it('半角2文字で1マス、全角はマス境界に揃う', () => {
+    const d = make('12あ3い')
+    expect(getLayout(d).lines[0].cols).toEqual([0, 1, 2, 4, 6])
+    expect(rows(make('1234567890あ'))).toEqual(['1234567890', 'あ'])
+  })
+})
+
+describe('行分割と禁則', () => {
+  it('行頭の句点を前の文字ごと送る', () => {
+    expect(rows(make('あいうえお。か'))).toEqual(['あいうえ', 'お。か'])
+  })
+  it('行末の始め括弧を送る', () => {
+    expect(rows(make('あいうえ「お」'))).toEqual(['あいうえ', '「お」'])
+  })
+  it('オフなら厳密に折り返す', () => {
+    expect(rows(make('あいうえお。か', { kinsoku: false }))).toEqual(['あいうえお', '。か'])
+  })
+  it('禁則文字だけの行でも止まらない', () => {
+    expect(rows(make('。'.repeat(12)))).toEqual(['。'.repeat(5), '。'.repeat(5), '。。'])
+  })
+  it('行末と次行頭を区別し、位置が往復する', () => {
+    const d = make('あいうえおかき')
+    expect(posToVisual(d, { p: 0, o: 5 })).toEqual({ line: 1, unit: 0 })
+    expect(posToVisual(d, visualToPos(d, 0, 10))).toEqual({ line: 0, unit: 10 })
+  })
+})
+
+describe('編集', () => {
+  it('挿入・改行・結合', () => {
+    let r = insertText(make('あう'), { p: 0, o: 1 }, 'い', false)
+    expect(text(r.doc)).toBe('あいう')
+    r = enter(r.doc, r.pos, false)
+    expect(text(r.doc)).toBe('あい\nう')
+    r = backspace(r.doc, r.pos, false)
+    expect(text(r.doc)).toBe('あいう')
+    expect(r.pos).toEqual({ p: 0, o: 2 })
+  })
+  it('複数行の貼り付け', () => {
+    const r = insertText(make('あう'), { p: 0, o: 1 }, 'x\ny\nz', false)
+    expect(text(r.doc)).toBe('あx\ny\nzう')
+    expect(r.pos).toEqual({ p: 2, o: 1 })
+  })
+  it('範囲削除', () => {
+    expect(text(deleteRange(make('あい\nうえ'), { p: 1, o: 1 }, { p: 0, o: 1 }, false).doc)).toBe('あえ')
+  })
+  it('上書きは後ろの文字を動かさない', () => {
+    const ow = (base: string, o: number, s: string) => insertText(make(base), { p: 0, o }, s, true).doc
+    const colOfLast = (d: JDoc) => getLayout(d).lines[0].cols.at(-1)
+    expect(text(ow('あいう', 1, 'か'))).toBe('あかう')
+    for (const s of ['1', '12']) {
+      const d = ow('あいう', 0, s)
+      expect(text(d)).toBe(`${s}いう`)
+      expect(colOfLast(d)).toBe(4)
+    }
+    expect(text(ow('あ34', 0, '1'))).toBe('1 34')
+    expect(text(ow('あ34', 0, '12'))).toBe('1234')
+    expect(text(ow('12う', 0, 'あ'))).toBe('あう')
+  })
+  it('上書きモードの削除は空白に置き換える', () => {
+    const d = make('あいう')
+    expect(text(backspace(d, { p: 0, o: 2 }, true).doc)).toBe('あ　う')
+    expect(text(deleteForward(d, { p: 0, o: 0 }, true).doc)).toBe('　いう')
+  })
+  it('文字数に空マスを含めない', () => {
+    const d = setEdge(make('あ 1'), 0, { dir: 'h', x: 4, y: 0 }, 'solid')
+    expect(d.paragraphs[0].cells.length).toBeGreaterThan(3)
+    expect(countChars(d)).toBe(3)
+  })
+})
+
+describe('罫線', () => {
+  const box = { x0: 1, y0: 1, x1: 3, y1: 2 }
+  it('白紙に枠を引いて消せる', () => {
+    let d = setRect(make(''), 0, box, 'solid', false)
+    expect(edges(d)).toEqual(['h1,1', 'h1,2', 'h2,1', 'h2,2', 'v1,1', 'v3,1'])
+    d = setRect(d, 0, box, null, false)
+    expect(edges(d)).toEqual([])
+  })
+  it('続いた辺を線種ごとに1本にまとめる', () => {
+    let d = setRect(make(''), 0, box, 'solid', false)
+    expect(mergeEdges(collectEdges(d, 0)).map((m) => m.length).sort()).toEqual([1, 1, 2, 2])
+    d = setEdge(d, 0, { dir: 'h', x: 1, y: 1 }, 'thick')
+    expect(mergeEdges(collectEdges(d, 0))).toHaveLength(5)
+  })
+  it('用紙の外周にも引ける', () => {
+    const d = setRect(make('', { charsPerLine: 5 }), 0, { x0: 0, y0: 0, x1: 5, y1: 5 }, 'thick', false)
+    expect(edges(d)).toHaveLength(20)
+    expect(getLayout(d).lines).toHaveLength(5)
+  })
+  it('空の枠への入力では枠が動かず、消すと元に戻る', () => {
+    const d = setRect(make(''), 0, box, 'solid', false)
+    const r = insertText(d, { p: 1, o: 1 }, 'あ', false)
+    expect(edges(r.doc)).toEqual(edges(d))
+    expect(edges(insertText(d, { p: 1, o: 1 }, '1234', false).doc)).toEqual(edges(d))
+    const back = backspace(r.doc, r.pos, false)
+    expect(serialize(back.doc)).toBe(serialize(d))
+  })
+  it('文字を挿入すると罫線は文字と一緒に動き、二重にならない', () => {
+    const d = setEdge(make('あい'), 0, { dir: 'v', x: 1, y: 0 }, 'solid')
+    expect(edges(insertText(d, { p: 0, o: 1 }, 'ん', false).doc)).toEqual(['v2,0'])
+  })
+  it('上書きでは罫線が動かない', () => {
+    const d = setRect(make('あいう'), 0, { x0: 0, y0: 0, x1: 3, y1: 1 }, 'solid', true)
+    for (const s of ['か', '1', '12']) expect(edges(insertText(d, { p: 0, o: 1 }, s, true).doc)).toEqual(edges(d))
+  })
+  it('禁則でできた行末の空きにも引け、後ろの文字は動かない', () => {
+    const d = setEdge(make('あいうえお。か'), 0, { dir: 'v', x: 5, y: 0 }, 'solid')
+    expect(rows(d)).toEqual(['あいうえ□', 'お。か'])
+    expect(edges(d)).toEqual(['v5,0'])
+  })
+  it('半角2文字のマスの線を1回で消せる', () => {
+    let d = setEdge(make('12'), 0, { dir: 'h', x: 0, y: 0 }, 'solid')
+    d = setEdge(insertText(d, { p: 0, o: 0 }, '0', false).doc, 0, { dir: 'h', x: 0, y: 0 }, null)
+    expect(edges(d)).toEqual([])
+  })
+  it('縦横の切替は文字との関係を保ち、往復で元に戻る', () => {
+    const d = setEdge(make('あい'), 0, { dir: 'v', x: 1, y: 0 }, 'double')
+    const v = setWritingMode(d, 'vertical')
+    expect(edges(v)).toEqual(['h4,1'])
+    expect(serialize(setWritingMode(v, 'horizontal'))).toBe(serialize(d))
+    expect(edges(setEdge(v, 0, { dir: 'h', x: 4, y: 1 }, null))).toEqual([])
+  })
+})
+
+describe('保存形式', () => {
+  it('全データが往復する', () => {
+    let d = setRect(make('春眠不覚暁\n12 葛󠄀'), 0, { x0: 0, y0: 0, x1: 2, y1: 3 }, 'dashed', true)
+    d = mapRange(d, { p: 0, o: 2 }, { p: 0, o: 3 }, (c) => ({ ...c, ruby: 'ず', okurigana: 'エ', kaeriten: '一レ' }))
+    expect(deserialize(serialize(d))).toEqual(d)
+  })
+  it('不正なファイルを拒否する', () => {
+    const base = JSON.parse(serialize(make('あ')))
+    for (const bad of ['x', '{}', { ...base, version: 2 }, { ...base, paragraphs: [] },
+      { ...base, paragraphs: [{ cells: ['あい'] }] }, { ...base, paragraphs: [{ cells: [{ char: 'あ', borders: { top: 'x' } }] }] },
+      { ...base, settings: { ...base.settings, charsPerLine: 0 } }])
+      expect(() => deserialize(typeof bad === 'string' ? bad : JSON.stringify(bad))).toThrow()
+  })
+  it('フォント名を保存でき、CSS を壊す名前は拒否する', () => {
+    const d = (fontFamily: string) => serialize(make('あ', { fontFamily }))
+    expect(deserialize(d('Klee One')).settings.fontFamily).toBe('Klee One')
+    for (const bad of ['', 'a"b', 'a\nb']) expect(() => deserialize(d(bad))).toThrow()
+  })
+  it('文字数を変えても内容は失われない', () => {
+    const d = make('あいうえおかきくけこ')
+    expect(text({ ...d, settings: { ...d.settings, charsPerLine: 7 } })).toBe(text(d))
+  })
+})

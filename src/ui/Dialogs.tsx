@@ -1,0 +1,144 @@
+import { useEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode } from 'react'
+import { fitWarning, geometry } from '../editor/geometry'
+import { LIMITS } from '../io/format'
+import { countChars, sliceRange } from '../model/edit'
+import { getLayout } from '../model/layout'
+import type { DocSettings } from '../model/types'
+import { annotationTarget, type Action, type EditorState } from '../state/editor'
+
+function Modal({ title, onClose, onSubmit, submitLabel = 'OK', disabled, children }: {
+  title: string; onClose: () => void; onSubmit?: () => void; submitLabel?: string; disabled?: boolean; children: ReactNode
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => { ref.current?.showModal() }, [])
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (disabled) return
+    onSubmit?.()
+    onClose()
+  }
+  return (
+    <dialog ref={ref} onClose={onClose} aria-label={title}
+      className="no-print m-auto max-h-[85vh] min-w-80 border border-stone-500 bg-stone-100 p-0 text-sm shadow-xl backdrop:bg-black/30">
+      <form onSubmit={submit}>
+        <h2 className="bg-sky-800 px-3 py-1.5 font-bold text-white">{title}</h2>
+        <div className="p-4">{children}</div>
+        <div className="flex justify-end gap-2 px-4 pb-4">
+          {onSubmit && <button type="button" className="btn px-4" onClick={onClose}>キャンセル</button>}
+          <button className="btn px-4 font-bold" disabled={disabled}>{onSubmit ? submitLabel : '閉じる'}</button>
+        </div>
+      </form>
+    </dialog>
+  )
+}
+
+interface Props { s: EditorState; dispatch: Dispatch<Action>; onClose: () => void }
+
+export function RubyDialog({ s, dispatch, onClose }: Props) {
+  const [target] = useState(() => annotationTarget(s)!)
+  const [cells] = useState(() => sliceRange(s.doc, target[0], target[1]).flat())
+  const [values, setValues] = useState(() => cells.map((c) => c.ruby))
+  const usable = (char: string) => char.trim() !== ''
+  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return
+    // 変換を確定する Enter では次へ進まない
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
+    const inputs = [...e.currentTarget.form!.querySelectorAll('input')]
+    const next = inputs[inputs.indexOf(e.currentTarget) + 1]
+    if (next) { e.preventDefault(); next.focus() }
+  }
+  return (
+    <Modal title="ふりがな（ルビ）" onClose={onClose}
+      onSubmit={() => dispatch({ type: 'annotate', at: target[0], values: values.map((ruby) => ({ ruby })) })}>
+      <p className="mb-3 text-xs text-stone-600">1文字ずつ入力します。Enterで次の文字へ進みます。</p>
+      <div className="flex max-w-xl flex-wrap gap-2">
+        {cells.map((c, i) => usable(c.char) && (
+          <label key={i} className="w-20 text-center text-xl">
+            <input className="field text-center" value={values[i]} spellCheck={false} autoComplete="off" onKeyDown={onKeyDown}
+              onChange={(e) => setValues(values.map((v, j) => (j === i ? e.target.value : v)))} />
+            {c.char}
+          </label>
+        ))}
+      </div>
+    </Modal>
+  )
+}
+
+export function SettingsDialog({ s, dispatch, onClose }: Props) {
+  const [d, setD] = useState<DocSettings>(s.doc.settings)
+  const set = (patch: Partial<DocSettings>) => setD({ ...d, ...patch })
+  const g = geometry(d)
+  const inRange = (n: number, [a, b]: readonly [number, number], int = false) => n >= a && n <= b && (!int || Number.isInteger(n))
+  const valid = inRange(d.charsPerLine, LIMITS.charsPerLine, true) && inRange(d.linesPerPage, LIMITS.linesPerPage, true) &&
+    inRange(d.fontSizePt, LIMITS.fontSizePt) && Object.values(d.marginMm).every((m) => inRange(m, LIMITS.margin)) && g.areaW > 20 && g.areaH > 20
+  const warning = valid ? fitWarning(d) : '入力できる範囲を超えています。'
+  const num = (label: string, value: number, range: readonly [number, number], on: (n: number) => void, step = 1) => (
+    <label className="text-xs">{label}
+      <input type="number" className="field mt-0.5" value={Number.isNaN(value) ? '' : value} min={range[0]} max={range[1]} step={step}
+        onChange={(e) => on(e.target.valueAsNumber)} />
+    </label>
+  )
+  const margin = (k: keyof DocSettings['marginMm']) => (n: number) => set({ marginMm: { ...d.marginMm, [k]: n } })
+  return (
+    <Modal title="文字数・行数・用紙の設定" onClose={onClose} disabled={!valid} onSubmit={() => dispatch({ type: 'settings', patch: d })}>
+      <div className="grid w-96 grid-cols-2 gap-3">
+        {num('1行の文字数', d.charsPerLine, LIMITS.charsPerLine, (charsPerLine) => set({ charsPerLine }))}
+        {num('1ページの行数', d.linesPerPage, LIMITS.linesPerPage, (linesPerPage) => set({ linesPerPage }))}
+        <label className="text-xs">用紙
+          <select className="field mt-0.5" value={d.paper} onChange={(e) => set({ paper: e.target.value as DocSettings['paper'] })}>
+            {['A4', 'B5', 'A3', 'B4'].map((p) => <option key={p}>{p}</option>)}
+          </select>
+        </label>
+        <label className="text-xs">用紙の向き
+          <select className="field mt-0.5" value={d.orientation} onChange={(e) => set({ orientation: e.target.value as DocSettings['orientation'] })}>
+            <option value="portrait">縦</option><option value="landscape">横</option>
+          </select>
+        </label>
+        {num('文字サイズ（pt）', d.fontSizePt, LIMITS.fontSizePt, (fontSizePt) => set({ fontSizePt }), 0.5)}
+        <label className="flex items-end gap-1.5 pb-1.5 text-xs">
+          <input type="checkbox" checked={d.kinsoku} onChange={(e) => set({ kinsoku: e.target.checked })} />禁則処理を行う
+        </label>
+        {num('余白 上（mm）', d.marginMm.top, LIMITS.margin, margin('top'))}
+        {num('余白 下（mm）', d.marginMm.bottom, LIMITS.margin, margin('bottom'))}
+        {num('余白 左（mm）', d.marginMm.left, LIMITS.margin, margin('left'))}
+        {num('余白 右（mm）', d.marginMm.right, LIMITS.margin, margin('right'))}
+      </div>
+      <p className="mt-3 text-xs text-stone-600">
+        {valid && `文字送り ${(g.pitch * 0.75).toFixed(1)}pt ／ 行送り ${(g.leading * 0.75).toFixed(1)}pt`}
+      </p>
+      {warning && <p role="alert" className="mt-1 w-96 border border-amber-600 bg-amber-50 p-1.5 text-xs text-amber-900">{warning}</p>}
+    </Modal>
+  )
+}
+
+export function CountDialog({ s, onClose }: Props) {
+  const l = getLayout(s.doc)
+  const rows: [string, number][] = [
+    ['総文字数', countChars(s.doc)], ['段落数', s.doc.paragraphs.length], ['行数', l.lines.length], ['ページ数', l.pageCount],
+  ]
+  return (
+    <Modal title="文字数の確認" onClose={onClose}>
+      <table className="w-full"><tbody>
+        {rows.map(([k, v]) => <tr key={k}><th className="py-1 text-left font-normal">{k}</th><td className="text-right tabular-nums">{v.toLocaleString()}</td></tr>)}
+      </tbody></table>
+      <p className="mt-2 text-xs text-stone-600">空白文字を含み、ルビ・訓点は含みません。</p>
+    </Modal>
+  )
+}
+
+const KEYS: [string, string][] = [
+  ['Ctrl+S', '上書き保存'], ['Ctrl+O', '開く'], ['Ctrl+P', '印刷'], ['Ctrl+Z / Ctrl+Y', '元に戻す / やり直し'],
+  ['Ctrl+X / C / V', '切り取り / コピー / 貼り付け'], ['Ctrl+A', 'すべて選択'], ['Ctrl+K', '罫線モードの切替'],
+  ['Ctrl+R', 'ルビの入力'], ['Ctrl+I / Insert', '上書き入力モードの切替'], ['Esc', '罫線モードの解除・本文へ戻る'],
+  ['矢印（縦書き）', '↓ 次の文字　↑ 前の文字　← 次の行　→ 前の行'], ['Shift+矢印', '範囲選択'], ['Home / End', '行頭 / 行末'], ['Alt+F など', 'メニューを開く'],
+]
+
+export function ShortcutsDialog({ onClose }: Props) {
+  return (
+    <Modal title="キー操作の一覧" onClose={onClose}>
+      <table><tbody>
+        {KEYS.map(([k, v]) => <tr key={k}><th className="py-0.5 pr-6 text-left font-normal whitespace-nowrap">{k}</th><td>{v}</td></tr>)}
+      </tbody></table>
+    </Modal>
+  )
+}

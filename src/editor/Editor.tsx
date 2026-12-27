@@ -1,0 +1,266 @@
+import {
+  useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
+  type Dispatch, type MouseEvent, type PointerEvent, type Ref,
+} from 'react'
+import { flushSync } from 'react-dom'
+import { textToCells } from '../model/edit'
+import { getLayout, lineEndUnit, posToVisual, visualToPos } from '../model/layout'
+import { comparePos, type JDoc, type Pos } from '../model/types'
+import { applyInsert, selectionOf, type Action, type EditorState } from '../state/editor'
+import { geometry } from './geometry'
+import { Page, type Highlight } from './Page'
+import { useBorderDrag } from './useBorderDrag'
+
+const NONE: Highlight[] = []
+
+/** 範囲を行ごとの帯に分け、ページ番号ごとにまとめる */
+function highlightsFor(doc: JDoc, a: Pos, b: Pos, kind: Highlight['kind']) {
+  const out = new Map<number, Highlight[]>()
+  const { lines } = getLayout(doc)
+  const n = doc.settings.linesPerPage
+  const from = posToVisual(doc, a)
+  const to = posToVisual(doc, b)
+  for (let i = from.line; i <= to.line; i++) {
+    // 空行を含む選択が見えるよう、改行の分として半マス足す
+    const end = i === to.line ? to.unit : Math.max(lineEndUnit(doc, lines[i]), 1)
+    const h = { line: i % n, from: i === from.line ? from.unit : 0, to: end, kind }
+    if (h.to <= h.from) continue
+    const page = Math.floor(i / n)
+    out.set(page, [...(out.get(page) ?? []), h])
+  }
+  return out
+}
+
+export interface EditorHandle { focus: () => void }
+
+interface Props {
+  s: EditorState
+  dispatch: Dispatch<Action>
+  showGrid: boolean
+  zoom: number
+  composing: string
+  setComposing: (text: string) => void
+  onContextMenu: (x: number, y: number) => void
+  ref: Ref<EditorHandle>
+}
+
+export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, onContextMenu, ref }: Props) {
+  const scroller = useRef<HTMLDivElement>(null)
+  const input = useRef<HTMLTextAreaElement>(null)
+  const caretEl = useRef<HTMLDivElement>(null)
+  const selecting = useRef(false)
+  const [visible, setVisible] = useState<ReadonlySet<number>>(new Set([0]))
+  const [printing, setPrinting] = useState(false)
+  const [focused, setFocused] = useState(false)
+
+  const focus = () => input.current?.focus({ preventScroll: true })
+  useImperativeHandle(ref, () => ({ focus }), [])
+  useEffect(focus, [])
+
+  const { settings } = s.doc
+  const g = useMemo(() => geometry(settings), [settings])
+  const border = useBorderDrag(s, dispatch, g)
+
+  // 変換中の文字列は表示用の文書にだけ差し込む。s.doc は確定するまで変えない
+  const { doc, caret, anchor, overwrite } = s
+  const view = useMemo(() => {
+    if (!composing) return { doc, caret, from: null }
+    const r = applyInsert({ doc, caret, anchor, overwrite }, textToCells(composing))
+    return { doc: r.doc, caret: r.pos as Pos, from: r.from as Pos | null }
+  }, [doc, caret, anchor, overwrite, composing])
+
+  const highlights = useMemo(() => {
+    if (view.from) return highlightsFor(view.doc, view.from, view.caret, 'composing')
+    const sel = selectionOf({ caret, anchor })
+    return sel ? highlightsFor(view.doc, sel[0], sel[1], 'selection') : new Map<number, Highlight[]>()
+  }, [view, caret, anchor])
+
+  const { linesPerPage, charsPerLine } = settings
+  const { pageCount } = getLayout(view.doc)
+  const vis = posToVisual(view.doc, view.caret)
+  const caretPage = Math.floor(vis.line / linesPerPage)
+  const caretLine = vis.line % linesPerPage
+  const caretSlot = Math.min(vis.unit >> 1, charsPerLine - 1)
+
+  // 画面の近くにあるページだけを描画する
+  useEffect(() => {
+    const io = new IntersectionObserver((entries) => {
+      setVisible((old) => {
+        const next = new Set(old)
+        for (const e of entries) {
+          const n = Number((e.target as HTMLElement).dataset.paper)
+          if (e.isIntersecting) next.add(n)
+          else next.delete(n)
+        }
+        return next
+      })
+    }, { root: scroller.current, rootMargin: '600px' })
+    scroller.current!.querySelectorAll('[data-paper]').forEach((el) => io.observe(el))
+    return () => io.disconnect()
+  }, [pageCount])
+
+  // 印刷では全ページを描画する。ブラウザのメニューからの印刷でも働く
+  useEffect(() => {
+    const before = () => flushSync(() => setPrinting(true))
+    const after = () => setPrinting(false)
+    window.addEventListener('beforeprint', before)
+    window.addEventListener('afterprint', after)
+    return () => {
+      window.removeEventListener('beforeprint', before)
+      window.removeEventListener('afterprint', after)
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    caretEl.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [vis.line, vis.unit, settings])
+
+  /** 用紙の外を指していても、最も近いページの位置に直す */
+  const posAt = (e: MouseEvent): Pos => {
+    let best = { page: 0, dist: Infinity, rect: new DOMRect() }
+    scroller.current!.querySelectorAll<HTMLElement>('[data-area]').forEach((el) => {
+      const rect = el.getBoundingClientRect()
+      const dist = Math.max(rect.top - e.clientY, e.clientY - rect.bottom, 0)
+      if (dist < best.dist) best = { page: Number(el.dataset.area), dist, rect }
+    })
+    const x = ((e.clientX - best.rect.left) / best.rect.width) * g.cols
+    const y = ((e.clientY - best.rect.top) / best.rect.height) * g.rows
+    const line = Math.floor(g.vertical ? linesPerPage - x : y)
+    const along = (g.vertical ? y : x) * 2
+    return visualToPos(doc, best.page * linesPerPage + Math.max(0, Math.min(linesPerPage - 1, line)), Math.max(0, along))
+  }
+
+  const onPointerDown = (e: PointerEvent) => {
+    const paper = (e.target as HTMLElement).closest<HTMLElement>('[data-paper]')
+    if (e.button !== 0 || !paper) return
+    e.preventDefault()
+    if (composing) return
+    focus()
+    e.currentTarget.setPointerCapture(e.pointerId)
+    if (s.mode === 'border') return border.down(e, Number(paper.dataset.paper))
+    selecting.current = true
+    dispatch({ type: 'caret', pos: posAt(e), extend: e.shiftKey })
+  }
+  const onPointerMove = (e: PointerEvent) => {
+    if (border.active()) border.move(e)
+    else if (selecting.current) dispatch({ type: 'caret', pos: posAt(e), extend: true })
+  }
+  const onPointerUp = (e: PointerEvent) => {
+    selecting.current = false
+    if (border.active()) border.up(e)
+  }
+
+  const onMenu = (e: MouseEvent) => {
+    const inPaper = (e.target as HTMLElement).closest('[data-paper]')
+    if (!inPaper && e.target !== input.current) return
+    e.preventDefault()
+    if (composing) return
+    selecting.current = false
+    // 選択範囲の中なら選択を保ち、外ならその位置へカーソルを移す
+    if (inPaper && s.mode === 'text') {
+      const pos = posAt(e)
+      const sel = selectionOf(s)
+      if (!sel || comparePos(pos, sel[0]) < 0 || comparePos(pos, sel[1]) > 0) dispatch({ type: 'caret', pos, extend: false })
+    }
+    onContextMenu(e.clientX, e.clientY)
+  }
+
+  /** 確定した文字列を1回だけ取り込む。取り込み後は空になるので二重には入らない */
+  const take = () => {
+    const el = input.current!
+    const text = el.value
+    el.value = ''
+    if (text) dispatch({ type: 'insert', parts: textToCells(text) })
+  }
+
+  const caretLeft = g.vertical ? (linesPerPage - 1 - caretLine) * g.cw : (vis.unit / 2) * g.pitch
+  const caretTop = g.vertical ? (vis.unit >> 1) * g.pitch : caretLine * g.ch
+  const inset = Math.max(0, (g.leading - g.fontPx * 1.3) / 2)
+  const len = g.leading - inset * 2
+  const midSlot = g.vertical && vis.unit % 2 === 1
+
+  // 候補ウィンドウは入力欄の文字のすぐ下に出る。変換中の文字に重ならないよう、
+  // 横書きでは行の下端、縦書きでは変換中の文字列の終わりに入力欄の下端を合わせる
+  const start = view.from ? posToVisual(view.doc, view.from) : vis
+  const inputPos = {
+    page: caretPage,
+    left: g.vertical ? caretLeft : start.line === vis.line ? (start.unit / 2) * g.pitch : 0,
+    bottom: g.vertical ? Math.ceil(vis.unit / 2) * g.pitch : caretTop + g.leading,
+  }
+
+  return (
+    <div ref={scroller} className="print-root min-h-0 min-w-0 flex-1 overflow-auto bg-stone-500 px-12 py-10"
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
+      onContextMenu={onMenu} onMouseDown={(e) => { if (e.button === 2) e.preventDefault() }}>
+      <div className="print-root mx-auto flex w-fit flex-col gap-12" style={{ zoom: printing ? 1 : zoom, cursor: s.mode === 'border' ? 'crosshair' : 'text', touchAction: s.mode === 'border' ? 'none' : undefined }} data-pages>
+        {Array.from({ length: pageCount }, (_, i) => (
+          <Page key={i} doc={view.doc} page={i} g={g} active={printing || visible.has(i) || i === caretPage} showGrid={showGrid}
+            highlights={highlights.get(i) ?? NONE}
+            currentLine={i === caretPage ? caretLine : null} currentSlot={i === caretPage ? caretSlot : null}>
+            {i === caretPage && s.mode === 'text' && (
+              <div ref={caretEl} data-caret
+                className={`no-print pointer-events-none absolute ${focused ? 'caret' : 'opacity-40'} ${overwrite ? 'bg-red-600' : 'bg-blue-700'}`}
+                style={{
+                  scrollMargin: 60,
+                  ...(!g.vertical ? { left: caretLeft - 1, top: caretTop + inset, width: 2, height: len }
+                    : midSlot ? { left: caretLeft + g.cw / 2 - 1, top: caretTop, width: 2, height: g.pitch }
+                      : { left: caretLeft + inset, top: caretTop - 1, width: len, height: 2 }),
+                }} />
+            )}
+            {border.preview?.page === i && (
+              <div className="no-print pointer-events-none absolute border-2 border-red-500" style={{
+                left: border.preview.rect.x0 * g.cw, top: border.preview.rect.y0 * g.ch,
+                width: (border.preview.rect.x1 - border.preview.rect.x0) * g.cw,
+                height: (border.preview.rect.y1 - border.preview.rect.y0) * g.ch,
+              }} />
+            )}
+          </Page>
+        ))}
+      </div>
+      <InputBox inputRef={input} pos={inputPos} fontPx={g.fontPx * zoom} readOnly={s.mode === 'border'}
+        onFocusChange={setFocused} take={take} setComposing={setComposing} />
+    </div>
+  )
+}
+
+interface InputProps {
+  inputRef: Ref<HTMLTextAreaElement> & { current: HTMLTextAreaElement | null }
+  pos: { page: number; left: number; bottom: number }
+  fontPx: number
+  readOnly: boolean
+  onFocusChange: (f: boolean) => void
+  take: () => void
+  setComposing: (text: string) => void
+}
+
+/** 本文と候補ウィンドウの間隔（px） */
+const GAP = 6
+
+/** 全文字入力を受ける透明な入力欄。ページが作り直されてもフォーカスを失わないよう用紙の外に1つだけ置く */
+function InputBox({ inputRef, pos, fontPx, readOnly, onFocusChange, take, setComposing }: InputProps) {
+  useLayoutEffect(() => {
+    const place = () => {
+      const area = document.querySelector(`[data-area="${pos.page}"]`)
+      const el = inputRef.current
+      if (!area || !el) return
+      const r = area.getBoundingClientRect()
+      const k = r.width / (area as HTMLElement).offsetWidth || 1
+      el.style.left = `${Math.max(0, Math.min(innerWidth - 40, r.left + pos.left * k))}px`
+      el.style.top = `${Math.max(0, Math.min(innerHeight - 40, r.top + pos.bottom * k + GAP - fontPx))}px`
+    }
+    place()
+    const scroller = inputRef.current?.parentElement
+    scroller?.addEventListener('scroll', place)
+    return () => scroller?.removeEventListener('scroll', place)
+  })
+  return (
+    <textarea ref={inputRef} aria-label="本文入力" rows={1} readOnly={readOnly}
+      spellCheck={false} autoCorrect="off" autoCapitalize="off" autoComplete="off"
+      className="no-print pointer-events-none fixed resize-none overflow-hidden border-0 p-0 opacity-0 outline-none"
+      wrap="off" style={{ width: 600, height: fontPx, fontSize: fontPx, lineHeight: 1 }}
+      onFocus={() => onFocusChange(true)} onBlur={() => onFocusChange(false)}
+      onInput={(e) => { if (!(e.nativeEvent as InputEvent).isComposing) take() }}
+      onCompositionUpdate={(e) => setComposing(e.data)}
+      onCompositionEnd={() => { setComposing(''); take() }} />
+  )
+}

@@ -1,0 +1,185 @@
+import { useEffect, useState, type Dispatch } from 'react'
+import type { Command, Commands, PaletteTab } from '../commands/commands'
+import { fitWarning, geometry } from '../editor/geometry'
+import { LIMITS } from '../io/format'
+import { sliceRange } from '../model/edit'
+import type { LineStyle } from '../model/types'
+import { FontField } from './FontField'
+import { annotationTarget, type Action, type Annotation, type EditorState } from '../state/editor'
+
+const TABS: [PaletteTab, string][] = [['border', '罫線'], ['kanbun', '漢文・ルビ'], ['style', '文書スタイル']]
+const KAERITEN = ['レ', '一', '二', '三', '上', '中', '下', '甲', '乙', '天', '地', '人']
+/** レ点と組み合わせて使う返り点（一レ、上レ など） */
+const WITH_RE = ['一', '上', '甲', '天']
+const PREVIEW: Record<LineStyle, string> = {
+  solid: 'border-t border-black', dashed: 'border-t border-dashed border-black', double: 'border-t-[3px] border-double border-black', thick: 'border-t-[3px] border-black',
+}
+
+interface Props {
+  s: EditorState
+  dispatch: Dispatch<Action>
+  c: Commands
+  tab: PaletteTab
+  setTab: (t: PaletteTab) => void
+  refocus: () => void
+}
+
+const keepFocus = (e: React.MouseEvent) => e.preventDefault()
+
+/** 変換中は確定を待ってから値を伝える入力欄 */
+function TextField({ label, value, onCommit, onEnter }: { label: string; value: string; onCommit: (v: string) => void; onEnter: () => void }) {
+  const [draft, setDraft] = useState(value)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => { if (!busy) setDraft(value) }, [value, busy])
+  return (
+    <label className="block text-xs">
+      {label}
+      <input className="field mt-0.5" value={draft} spellCheck={false} autoComplete="off"
+        onChange={(e) => { setDraft(e.target.value); if (!(e.nativeEvent as InputEvent).isComposing) onCommit(e.target.value) }}
+        onCompositionStart={() => setBusy(true)}
+        onCompositionEnd={(e) => { setBusy(false); onCommit(e.currentTarget.value) }}
+        onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) onEnter() }} />
+    </label>
+  )
+}
+
+export function NumberField({ label, value, range, step = 1, onCommit }: { label: string; value: number; range: readonly [number, number]; step?: number; onCommit: (v: number) => void }) {
+  const [draft, setDraft] = useState(String(value))
+  useEffect(() => setDraft(String(value)), [value])
+  const commit = () => {
+    const n = Number(draft)
+    const ok = draft.trim() !== '' && n >= range[0] && n <= range[1] && (step !== 1 || Number.isInteger(n))
+    if (!ok) setDraft(String(value))
+    else if (n !== value) onCommit(n)
+  }
+  return (
+    <label className="block text-xs">
+      {label}
+      <input type="number" className="field mt-0.5" value={draft} min={range[0]} max={range[1]} step={step}
+        onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') commit() }} />
+    </label>
+  )
+}
+
+const CommandButton = ({ it }: { it: Command }) => {
+  const Icon = it.icon
+  return (
+    <button className={`btn flex w-full items-center gap-2 text-left ${it.checked ? 'tool-on' : ''}`} aria-pressed={it.checked}
+      disabled={it.enabled === false} onMouseDown={keepFocus} onClick={it.run}>
+      {Icon && <Icon size={14} />}{it.label}
+    </button>
+  )
+}
+
+function BorderPanel({ s, dispatch, c }: Props) {
+  return (
+    <div className="space-y-3">
+      <CommandButton it={{ ...c.border, label: s.mode === 'border' ? '罫線モード中（Escで終了）' : '罫線モードにする' }} />
+      <fieldset>
+        <legend className="mb-1 text-xs font-bold">線種</legend>
+        <div className="grid grid-cols-2 gap-1">
+          {c.styles.map((it, i) => {
+            const k = (Object.keys(PREVIEW) as LineStyle[])[i]
+            return (
+              <button key={k} className={`btn ${it.checked ? 'tool-on' : ''}`} aria-pressed={it.checked} onMouseDown={keepFocus} onClick={it.run}>
+                {it.label}<span className={`mt-1.5 mb-0.5 block ${PREVIEW[k]}`} />
+              </button>
+            )
+          })}
+        </div>
+      </fieldset>
+      <fieldset className="space-y-1">
+        <legend className="mb-1 text-xs font-bold">道具</legend>
+        <CommandButton it={c.pen} /><CommandButton it={c.box} /><CommandButton it={c.eraser} />
+      </fieldset>
+      <fieldset className="space-y-1">
+        <legend className="mb-1 text-xs font-bold">一括枠線（文字を選択して実行）</legend>
+        <CommandButton it={c.frame} /><CommandButton it={c.frameGrid} /><CommandButton it={c.frameClear} />
+      </fieldset>
+      <label className="flex items-start gap-1.5 text-xs">
+        <input type="checkbox" checked={s.overwrite} onChange={(e) => dispatch({ type: 'ui', patch: { overwrite: e.target.checked } })} />
+        <span>上書き入力モード（Ctrl+I）<br /><span className="text-stone-600">枠内に書き込んでも後ろの文字と罫線が動きません。</span></span>
+      </label>
+    </div>
+  )
+}
+
+function KanbunPanel({ s, dispatch, c, refocus }: Props) {
+  const target = annotationTarget(s)
+  if (!target) return <p className="text-xs text-stone-600">文字を選択するか、文字の横にカーソルを置いてください。</p>
+  const cells = sliceRange(s.doc, target[0], target[1]).flat()
+  const first = cells[0]
+  const single = cells.length === 1
+  const g = geometry(s.doc.settings)
+  const key = `${target[0].p}:${target[0].o}`
+  const set = (value: Annotation, tag?: string) => dispatch({ type: 'annotate', at: target[0], values: [value], tag })
+  const pressKaeriten = (mark: string) => {
+    const now = first.kaeriten
+    const next = now === mark ? '' : mark === 'レ' && WITH_RE.includes(now) ? `${now}レ` : mark
+    set({ kaeriten: next })
+  }
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center gap-2 text-xs">
+        対象の文字
+        <span className="grid size-10 place-items-center border border-stone-400 bg-white text-2xl" data-target>{first.char}</span>
+        {!single && <span className="text-stone-600">選択範囲の先頭</span>}
+      </div>
+      <TextField key={`r${key}`} label="ルビ（ふりがな）" value={first.ruby} onCommit={(ruby) => set({ ruby }, `ruby${key}`)} onEnter={refocus} />
+      <CommandButton it={{ ...c.ruby, label: '選択範囲にまとめて入力...' }} />
+      <TextField key={`o${key}`} label="送り仮名" value={first.okurigana} onCommit={(okurigana) => set({ okurigana }, `okuri${key}`)} onEnter={refocus} />
+      <fieldset>
+        <legend className="mb-1 text-xs font-bold">返り点{first.kaeriten && `：${first.kaeriten}`}</legend>
+        <div className="grid grid-cols-4 gap-1">
+          {KAERITEN.map((k) => (
+            <button key={k} className={`btn text-base ${first.kaeriten.includes(k) ? 'tool-on' : ''}`} onMouseDown={keepFocus} onClick={() => pressKaeriten(k)}>{k}</button>
+          ))}
+        </div>
+        <p className="mt-1 text-xs text-stone-600">一・上・甲・天のあとにレを押すと「一レ」のように重ねます。</p>
+      </fieldset>
+      {g.leading < g.fontPx * 1.8 && (
+        <p className="border border-amber-600 bg-amber-50 p-1.5 text-xs text-amber-900">
+          行間が狭いため、ルビや訓点が隣の行に近づきます。行数を減らすか、用紙を横向きにすると読みやすくなります。
+        </p>
+      )}
+      <button className="btn w-full" onMouseDown={keepFocus}
+        onClick={() => dispatch({ type: 'annotate', at: target[0], values: cells.map(() => ({ ruby: '', okurigana: '', kaeriten: '' })) })}>
+        ルビと訓点をすべて消す
+      </button>
+    </div>
+  )
+}
+
+function StylePanel({ s, dispatch, c }: Props) {
+  const { settings } = s.doc
+  const warning = fitWarning(settings)
+  return (
+    <div className="space-y-3">
+      <FontField value={settings.fontFamily} onChange={(fontFamily) => dispatch({ type: 'settings', patch: { fontFamily } })} />
+      <NumberField label="文字サイズ（pt）" value={settings.fontSizePt} range={LIMITS.fontSizePt} step={0.5} onCommit={(fontSizePt) => dispatch({ type: 'settings', patch: { fontSizePt } })} />
+      <div className="grid grid-cols-2 gap-2">
+        <NumberField label="1行の文字数" value={settings.charsPerLine} range={LIMITS.charsPerLine} onCommit={(charsPerLine) => dispatch({ type: 'settings', patch: { charsPerLine } })} />
+        <NumberField label="1ページの行数" value={settings.linesPerPage} range={LIMITS.linesPerPage} onCommit={(linesPerPage) => dispatch({ type: 'settings', patch: { linesPerPage } })} />
+      </div>
+      <CommandButton it={{ ...c.settings, label: '用紙・余白の設定...' }} />
+      <CommandButton it={c.kinsoku} />
+      {warning && <p role="alert" className="border border-amber-600 bg-amber-50 p-1.5 text-xs text-amber-900">{warning}</p>}
+    </div>
+  )
+}
+
+export function Palette(props: Props) {
+  const { tab, setTab } = props
+  const Panel = { border: BorderPanel, kanbun: KanbunPanel, style: StylePanel }[tab]
+  return (
+    <aside aria-label="パレット" className="no-print flex w-60 shrink-0 flex-col border-l border-stone-400 bg-stone-200">
+      <div role="tablist" className="flex">
+        {TABS.map(([k, name]) => (
+          <button key={k} role="tab" aria-selected={tab === k} onMouseDown={keepFocus} onClick={() => setTab(k)}
+            className={`flex-1 border-b py-1.5 text-xs whitespace-nowrap ${tab === k ? 'border-transparent bg-stone-100 font-bold' : 'border-stone-400 bg-stone-300 hover:bg-stone-200'}`}>{name}</button>
+        ))}
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto bg-stone-100 p-2.5"><Panel {...props} /></div>
+    </aside>
+  )
+}

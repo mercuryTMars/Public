@@ -1,0 +1,83 @@
+import { memo, type CSSProperties } from 'react'
+import { isHalf } from '../model/text'
+import type { Cell } from '../model/types'
+
+interface Props {
+  cells: Cell[]
+  start: number
+  end: number
+  cols: number[]
+  vertical: boolean
+  /** 行の位置（縦書き: left、横書き: top） */
+  offset: number
+  pitch: number
+  leading: number
+  fontPx: number
+}
+
+/** ルビ・送り仮名・返り点。マスに対する絶対配置で、本文の位置に影響しない */
+function Notes({ cell, vertical, pitch, leading, fontPx }: { cell: Cell } & Pick<Props, 'vertical' | 'pitch' | 'leading' | 'fontPx'>) {
+  // 行間に収まる大きさにするが、読めなくなるほどは縮めない（狭い行間では隣の行の余白にはみ出す）
+  const base = Math.max(fontPx * 0.42, Math.min(fontPx * 0.5, (leading - fontPx) / 2))
+  const fit = (text: string, room: number) => Math.max(base * 0.55, Math.min(base, room / Math.max(1, text.length)))
+  // 縦書きではルビと送り仮名が同じ右側に並ぶため、上下に分ける
+  const shared = vertical && !!cell.ruby && !!cell.okurigana
+  const rubySize = fit(cell.ruby, shared ? pitch * 0.6 : pitch * 1.2)
+  const okuriSize = fit(cell.okurigana, shared ? pitch * 0.6 : pitch)
+  const kaeriSize = fit(cell.kaeriten, pitch)
+  const edge = (leading + fontPx) / 2
+  const at = (style: CSSProperties, size: number): CSSProperties => ({
+    position: 'absolute', whiteSpace: 'nowrap', lineHeight: 1, fontSize: size, ...style,
+  })
+  return vertical ? (
+    <>
+      {cell.ruby && (
+        <span style={at(shared ? { left: edge, top: 0 } : { left: edge, top: '50%', transform: 'translateY(-50%)' }, rubySize)}>{cell.ruby}</span>
+      )}
+      {cell.okurigana && <span style={at({ left: edge, top: shared ? '62%' : '50%' }, okuriSize)}>{cell.okurigana}</span>}
+      {cell.kaeriten && <span style={at({ right: edge, top: '55%' }, kaeriSize)}>{cell.kaeriten}</span>}
+    </>
+  ) : (
+    <>
+      {cell.ruby && <span style={at({ bottom: edge, left: '50%', transform: 'translateX(-50%)' }, rubySize)}>{cell.ruby}</span>}
+      {cell.okurigana && <span style={at({ top: edge, left: '55%' }, okuriSize)}>{cell.okurigana}</span>}
+      {cell.kaeriten && <span style={at({ top: edge, right: '55%' }, kaeriSize)}>{cell.kaeriten}</span>}
+    </>
+  )
+}
+
+export const LineView = memo(function LineView(props: Props) {
+  const { cells, start, end, cols, vertical, offset, pitch, leading, fontPx } = props
+  const out = []
+  for (let i = start; i < end; i++) {
+    const cell = cells[i]
+    const { char } = cell
+    const notes = cell.ruby || cell.okurigana || cell.kaeriten
+    if ((char === '' || char === ' ' || char === '　') && !notes) continue
+    const half = isHalf(char)
+    const slot = cols[i] >> 1
+    const odd = cols[i] % 2 === 1
+    let style: CSSProperties
+    if (vertical) {
+      // 半角2文字は1マスの中に横に並べる（縦中横）。1文字だけなら中央に置く
+      const pair = half && (odd || (i + 1 < end && cols[i + 1] === cols[i] + 1))
+      style = { top: slot * pitch, height: pitch, left: pair ? leading / 2 - (odd ? 0 : fontPx / 2) : 0, width: pair ? fontPx / 2 : leading }
+    } else {
+      style = { left: (cols[i] / 2) * pitch, width: half ? pitch / 2 : pitch, top: 0, height: leading }
+    }
+    out.push(
+      <span key={i} className={half ? 'cell cell-half' : 'cell'} style={style}>
+        {char}
+        {notes && <Notes cell={cell} vertical={vertical} pitch={pitch} leading={leading} fontPx={fontPx} />}
+      </span>,
+    )
+  }
+  return (
+    <div
+      className="absolute"
+      style={vertical ? { left: offset, top: 0, width: leading, height: '100%' } : { top: offset, left: 0, height: leading, width: '100%' }}
+    >
+      {out}
+    </div>
+  )
+})
