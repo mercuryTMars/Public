@@ -43,6 +43,7 @@ interface Cell {
   okurigana: string;
   kaeriten: string;  // 「一レ」「上レ」などの複合があるため文字列
   borders: Borders;
+  group?: { at: number; of: number }; // 熟語のルビの何文字目か。文字列は先頭のマスの ruby が持つ
 }
 
 // Enter で区切られる単位。span は段抜き（二段組のとき、ページの先頭で両方の段を通す題名の行）
@@ -65,7 +66,7 @@ interface DocSettings {
 
 interface JDoc {
   format: 'jdoc';
-  version: 2;            // 版1（段組の設定なし）は1段組として読み込む
+  version: 3;            // 版1は1段組として読み込む。版2には熟語のルビが無い
   settings: DocSettings;
   paragraphs: Paragraph[]; // 必ず1つ以上
 }
@@ -224,6 +225,7 @@ interface JDoc {
 - `Ctrl + N` / `T` / `W` はブラウザが使うため割り当てない。
 - 変換中（`isComposing`）はショートカットを実行しない。
 - ルビは選択範囲の先頭のマスに全体を保存するのではなく、マスごとに保存する。複数文字を選んだときは、ダイアログで1文字ずつ入力欄を出す。
+  例外として、「熟語にまとめて付ける」を選んだときは先頭のマスに全体を保存し、各マスに `group` を付ける（`model/ruby.ts`）。間に文字が入ったり先頭が消えたりしたら、先頭から続く分だけを熟語とみなし、関係のない文字へ広げない。行をまたぐときは文字数に応じて前後の行に分けて表示する。
 
 ## 保存と読み込み
 

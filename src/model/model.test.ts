@@ -4,6 +4,7 @@ import { initialState, reducer } from '../state/editor'
 import { collectEdges, mergeEdges, setEdge, setRect, setWritingMode } from './borders'
 import { backspace, cellsToText, countChars, deleteForward, deleteRange, enter, insertText, mapRange, setSpan, textToCells } from './edit'
 import { frameToPos, getLayout, posToVisual, visualToPos } from './layout'
+import { groupRange, groupRubyAt } from './ruby'
 import { splitChars } from './text'
 import { DEFAULT_SETTINGS, KANBUN_SETTINGS, newDoc, type JDoc } from './types'
 
@@ -150,7 +151,7 @@ describe('保存形式', () => {
   })
   it('不正なファイルを拒否する', () => {
     const base = JSON.parse(serialize(make('あ')))
-    for (const bad of ['x', '{}', { ...base, version: 3 }, { ...base, paragraphs: [] },
+    for (const bad of ['x', '{}', { ...base, version: 4 }, { ...base, paragraphs: [] },
       { ...base, paragraphs: [{ cells: ['あい'] }] }, { ...base, paragraphs: [{ cells: [{ char: 'あ', borders: { top: 'x' } }] }] },
       { ...base, settings: { ...base.settings, charsPerLine: 0 } }])
       expect(() => deserialize(typeof bad === 'string' ? bad : JSON.stringify(bad))).toThrow()
@@ -232,6 +233,43 @@ describe('二段組', () => {
   it('版1の文書は1段組として開く', () => {
     const { columns: _c, columnGapMm: _g, columnRule: _r, ...settings } = DEFAULT_SETTINGS
     const d = deserialize(JSON.stringify({ format: 'jdoc', version: 1, settings, paragraphs: [{ cells: ['あ'] }] }))
-    expect([d.version, d.settings.columns, getLayout(d).pageCount]).toEqual([2, 1, 1])
+    expect([d.version, d.settings.columns, getLayout(d).pageCount]).toEqual([3, 1, 1])
+  })
+})
+
+describe('熟語のルビ', () => {
+  const grouped = (text: string, o: number, of: number, ruby: string) =>
+    reducer({ ...initialState(make(text)) }, {
+      type: 'annotate', at: { p: 0, o }, values: Array.from({ length: of }, (_, at) => ({ ruby: at ? '' : ruby, group: { at, of } })),
+    }).doc
+  const cells = (d: JDoc) => d.paragraphs[0].cells
+  it('範囲を求め、前に文字を入れても付いて動く', () => {
+    const d = grouped('あ気色ば', 1, 2, 'けしき')
+    expect([0, 1, 2, 3].map((i) => groupRange(cells(d), i))).toEqual([null, { start: 1, end: 3 }, { start: 1, end: 3 }, null])
+    const moved = insertText(d, { p: 0, o: 0 }, 'ん', false).doc
+    expect(groupRange(cells(moved), 2)).toEqual({ start: 2, end: 4 })
+  })
+  it('途中に文字が入る、先頭が消える、別の熟語が隣に来るときに、他の文字へ広がらない', () => {
+    const d = grouped('気色', 0, 2, 'けしき')
+    expect(groupRange(cells(insertText(d, { p: 0, o: 1 }, 'ん', false).doc), 0)).toBeNull()
+    const lost = deleteRange(grouped('人気色', 1, 2, 'けしき'), { p: 0, o: 1 }, { p: 0, o: 2 }, false).doc
+    expect([0, 1].map((i) => groupRange(cells(lost), i))).toEqual([null, null])
+  })
+  it('行をまたぐときは前後の行に分ける', () => {
+    const c = cells(grouped('あいうえ揉烏帽子', 4, 4, 'もみえぼし'))
+    expect(groupRubyAt(c, 4, 0, 5)?.text).toBe('も')
+    expect(groupRubyAt(c, 5, 5, 8)).toEqual({ text: 'みえぼし', start: 5, end: 8 })
+    expect(groupRubyAt(c, 6, 5, 8)).toBeNull()
+  })
+  it('保存で往復し、不正な値は拒否する', () => {
+    const d = grouped('気色', 0, 2, 'けしき')
+    const saved = { ...d, settings: DEFAULT_SETTINGS }
+    expect(deserialize(serialize(saved))).toEqual(saved)
+    expect(() => deserialize(JSON.stringify({ ...newDoc(), paragraphs: [{ cells: [{ char: 'あ', group: [2, 2] }] }] }))).toThrow()
+  })
+  it('2文字目に別のルビを付けると熟語から外れる', () => {
+    const s = reducer(initialState(grouped('気色', 0, 2, 'けしき')), { type: 'annotate', at: { p: 0, o: 1 }, values: [{ ruby: 'いろ' }] })
+    expect(cells(s.doc)[1]).toMatchObject({ char: '色', ruby: 'いろ' })
+    expect(groupRange(cells(s.doc), 0)).toBeNull()
   })
 })

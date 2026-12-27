@@ -63,7 +63,14 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
   const [focused, setFocused] = useState(false)
 
   const focus = () => input.current?.focus({ preventScroll: true })
-  useImperativeHandle(ref, () => ({ focus }), [])
+  useImperativeHandle(ref, () => ({
+    focus: () => {
+      focus()
+      // Esc でダイアログを閉じると、フォーカスだけが戻って入力位置が無く、文字を打っても入らないことがある
+      const el = input.current
+      el?.setSelectionRange(el.value.length, el.value.length)
+    },
+  }), [])
   useEffect(focus, [])
 
   const { settings } = s.doc

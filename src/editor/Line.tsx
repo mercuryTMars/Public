@@ -1,4 +1,5 @@
 import { memo, type CSSProperties } from 'react'
+import { groupRange, groupRubyAt, type GroupRuby } from '../model/ruby'
 import { isHalf } from '../model/text'
 import type { Cell } from '../model/types'
 
@@ -16,13 +17,16 @@ interface Props {
 }
 
 /** ルビ・送り仮名・返り点。マスに対する絶対配置で、本文の位置に影響しない */
-function Notes({ cell, vertical, pitch, leading, fontPx }: { cell: Cell } & Pick<Props, 'vertical' | 'pitch' | 'leading' | 'fontPx'>) {
+function Notes({ cell, group, inGroup, tailNote, vertical, pitch, leading, fontPx }: {
+  cell: Cell; group: GroupRuby | null; inGroup: boolean; tailNote: boolean
+} & Pick<Props, 'vertical' | 'pitch' | 'leading' | 'fontPx'>) {
   // 行間に収まる大きさにするが、読めなくなるほどは縮めない（狭い行間では隣の行の余白にはみ出す）
   const base = Math.max(fontPx * 0.42, Math.min(fontPx * 0.5, (leading - fontPx) / 2))
   const fit = (text: string, room: number) => Math.max(base * 0.55, Math.min(base, room / Math.max(1, text.length)))
   // 縦書きではルビと送り仮名が同じ右側に並ぶため、上下に分ける
-  const shared = vertical && !!cell.ruby && !!cell.okurigana
-  const rubySize = fit(cell.ruby, shared ? pitch * 0.6 : pitch * 1.2)
+  const ruby = inGroup ? '' : cell.ruby
+  const shared = vertical && !!cell.okurigana && (inGroup || !!ruby)
+  const rubySize = fit(ruby, shared ? pitch * 0.6 : pitch * 1.2)
   const okuriSize = fit(cell.okurigana, shared ? pitch * 0.6 : pitch)
   // 長い送り仮名は少し上から始め、次の字の送り仮名とつながって見えないようにする
   const okuriTop = shared ? '62%' : Math.min(pitch * 0.5, pitch * 1.35 - okuriSize * cell.okurigana.length)
@@ -34,13 +38,25 @@ function Notes({ cell, vertical, pitch, leading, fontPx }: { cell: Cell } & Pick
   const kaeriBelow = vertical && below > beside
   const kaeriSize = kaeriBelow ? below : beside
   const edge = (leading + fontPx) / 2
-  const at = (style: CSSProperties, size: number): CSSProperties => ({
-    position: 'absolute', whiteSpace: 'nowrap', lineHeight: 1, fontSize: size, ...style,
-  })
+  // 熟語のルビは、対象の文字全体に均等に広げる。最後の文字に送り仮名があれば、その分だけ手前に収める
+  const groupNode = group?.text ? (() => {
+    const span = (group.end - group.start) * pitch - (vertical && tailNote ? pitch * 0.4 : 0)
+    const n = [...group.text].length
+    const size = Math.max(base * 0.55, Math.min(base, span / n))
+    const space = Math.max(0, Math.min(size, span / n - size))
+    const from = (span - n * (size + space) + space) / 2
+    return (
+      <span data-group-ruby style={{ ...at(vertical ? { left: edge, top: from } : { bottom: edge, left: from }, size), letterSpacing: space }}>{group.text}</span>
+    )
+  })() : null
+  function at(style: CSSProperties, size: number): CSSProperties {
+    return { position: 'absolute', whiteSpace: 'nowrap', lineHeight: 1, fontSize: size, ...style }
+  }
   return vertical ? (
     <>
-      {cell.ruby && (
-        <span style={at(shared ? { left: edge, top: 0 } : { left: edge, top: '50%', transform: 'translateY(-50%)' }, rubySize)}>{cell.ruby}</span>
+      {groupNode}
+      {ruby && (
+        <span style={at(shared ? { left: edge, top: 0 } : { left: edge, top: '50%', transform: 'translateY(-50%)' }, rubySize)}>{ruby}</span>
       )}
       {cell.okurigana && <span style={at({ left: edge, top: okuriTop }, okuriSize)}>{cell.okurigana}</span>}
       {cell.kaeriten && (
@@ -51,7 +67,8 @@ function Notes({ cell, vertical, pitch, leading, fontPx }: { cell: Cell } & Pick
     </>
   ) : (
     <>
-      {cell.ruby && <span style={at({ bottom: edge, left: '50%', transform: 'translateX(-50%)' }, rubySize)}>{cell.ruby}</span>}
+      {groupNode}
+      {ruby && <span style={at({ bottom: edge, left: '50%', transform: 'translateX(-50%)' }, rubySize)}>{ruby}</span>}
       {cell.okurigana && <span style={at({ top: edge, left: '55%' }, okuriSize)}>{cell.okurigana}</span>}
       {cell.kaeriten && <span style={at({ top: edge, right: '55%' }, kaeriSize)}>{cell.kaeriten}</span>}
     </>
@@ -64,7 +81,9 @@ export const LineView = memo(function LineView(props: Props) {
   for (let i = start; i < end; i++) {
     const cell = cells[i]
     const { char } = cell
-    const notes = cell.ruby || cell.okurigana || cell.kaeriten
+    const group = cell.group ? groupRubyAt(cells, i, start, end) : null
+    const inGroup = !!cell.group && groupRange(cells, i) !== null
+    const notes = cell.ruby || cell.okurigana || cell.kaeriten || group
     if ((char === '' || char === ' ' || char === '　') && !notes) continue
     const half = isHalf(char)
     const slot = cols[i] >> 1
@@ -80,7 +99,7 @@ export const LineView = memo(function LineView(props: Props) {
     out.push(
       <span key={i} className={half ? 'cell cell-half' : 'cell'} style={style}>
         {char}
-        {notes && <Notes cell={cell} vertical={vertical} pitch={pitch} leading={leading} fontPx={fontPx} />}
+        {notes && <Notes cell={cell} group={group} inGroup={inGroup} tailNote={!!group && !!cells[group.end - 1].okurigana} vertical={vertical} pitch={pitch} leading={leading} fontPx={fontPx} />}
       </span>,
     )
   }

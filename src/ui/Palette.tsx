@@ -3,6 +3,7 @@ import type { Command, Commands, PaletteTab } from '../commands/commands'
 import { fitWarning, geometry } from '../editor/geometry'
 import { LIMITS } from '../io/format'
 import { sliceRange } from '../model/edit'
+import { groupRange } from '../model/ruby'
 import type { LineStyle } from '../model/types'
 import { FontField } from './FontField'
 import { annotationTarget, type Action, type Annotation, type EditorState } from '../state/editor'
@@ -113,6 +114,11 @@ function KanbunPanel({ s, dispatch, c, refocus }: Props) {
   const g = geometry(s.doc.settings)
   const key = `${target[0].p}:${target[0].o}`
   const set = (value: Annotation, tag?: string) => dispatch({ type: 'annotate', at: target[0], values: [value], tag })
+  // 熟語のルビは先頭の文字が持つため、途中の文字を選んでいても先頭を書き換える
+  const line = s.doc.paragraphs[target[0].p].cells
+  const group = groupRange(line, target[0].o)
+  const head = group ? { p: target[0].p, o: group.start } : target[0]
+  const rubyKey = `ruby${head.p}:${head.o}`
   const pressKaeriten = (mark: string) => {
     const now = first.kaeriten
     const next = now === mark ? '' : mark === 'レ' && WITH_RE.includes(now) ? `${now}レ` : mark
@@ -125,8 +131,9 @@ function KanbunPanel({ s, dispatch, c, refocus }: Props) {
         <span className="grid size-10 place-items-center border border-stone-400 bg-white text-2xl" data-target>{first.char}</span>
         {!single && <span className="text-stone-600">選択範囲の先頭</span>}
       </div>
-      <TextField key={`r${key}`} label="ルビ（ふりがな）" value={first.ruby} onCommit={(ruby) => set({ ruby }, `ruby${key}`)} onEnter={refocus} />
-      <CommandButton it={{ ...c.ruby, label: '選択範囲にまとめて入力...' }} />
+      <TextField key={rubyKey} label={group ? `ルビ（「${line.slice(group.start, group.end).map((x) => x.char).join('')}」にまとめて）` : 'ルビ（ふりがな）'} value={line[head.o].ruby}
+        onCommit={(ruby) => dispatch({ type: 'annotate', at: head, values: [{ ruby }], tag: rubyKey })} onEnter={refocus} />
+      <CommandButton it={{ ...c.ruby, label: '1文字ずつ・熟語にまとめて入力...' }} />
       <TextField key={`o${key}`} label="送り仮名" value={first.okurigana} onCommit={(okurigana) => set({ okurigana }, `okuri${key}`)} onEnter={refocus} />
       <fieldset>
         <legend className="mb-1 text-xs font-bold">返り点{first.kaeriten && `：${first.kaeriten}`}</legend>
@@ -143,7 +150,7 @@ function KanbunPanel({ s, dispatch, c, refocus }: Props) {
         </p>
       )}
       <button className="btn w-full" onMouseDown={keepFocus}
-        onClick={() => dispatch({ type: 'annotate', at: target[0], values: cells.map(() => ({ ruby: '', okurigana: '', kaeriten: '' })) })}>
+        onClick={() => dispatch({ type: 'annotate', at: target[0], values: cells.map(() => ({ ruby: '', okurigana: '', kaeriten: '', group: undefined })) })}>
         ルビと訓点をすべて消す
       </button>
     </div>

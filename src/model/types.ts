@@ -9,6 +9,8 @@ export interface Cell {
   okurigana: string
   kaeriten: string
   borders: Borders
+  /** 熟語にまとめて付けたルビの何文字目か（at）と文字数（of）。ルビの文字列は先頭（at: 0）のマスが持つ */
+  group?: { at: number; of: number }
 }
 
 /** 段落。Enter で区切られる単位。行への分割は layout.ts が計算する */
@@ -41,7 +43,7 @@ export interface DocSettings {
 
 export interface JDoc {
   format: 'jdoc'
-  version: 2
+  version: 3
   settings: DocSettings
   paragraphs: Paragraph[]
 }
@@ -94,7 +96,7 @@ export const B4_PRINT_SETTINGS = {
 
 export const newDoc = (settings: DocSettings = DEFAULT_SETTINGS): JDoc => ({
   format: 'jdoc',
-  version: 2,
+  version: 3,
   settings,
   paragraphs: [{ cells: [] }],
 })

@@ -31,7 +31,7 @@ export interface EditorState {
   lineStyle: LineStyle
 }
 
-export type Annotation = Partial<Pick<Cell, 'ruby' | 'okurigana' | 'kaeriten'>>
+export type Annotation = Partial<Pick<Cell, 'ruby' | 'okurigana' | 'kaeriten' | 'group'>>
 
 export type Action =
   | { type: 'load'; doc: JDoc; dirty?: boolean }
@@ -200,7 +200,13 @@ export function reducer(s: EditorState, a: Action): EditorState {
         end.p++
         end.o = 0
       }
-      const doc = mapRange(s.doc, a.at, end, (c) => ({ ...c, ...a.values[i++] }))
+      const doc = mapRange(s.doc, a.at, end, (c) => {
+        const value = a.values[i++]
+        // 熟語の2文字目以降に別のルビを付けたら、その文字を熟語から外す
+        const leaves = value.ruby !== undefined && !('group' in value) && !!c.group?.at
+        const { group, ...next } = { ...c, ...value }
+        return group && !leaves ? { ...next, group } : next
+      })
       return commit(s, { doc, pos: s.caret }, a.tag ?? null, s.anchor)
     }
     case 'strokeStart':

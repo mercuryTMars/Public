@@ -234,6 +234,7 @@ export function App() {
   const menus = buildMenus(commands)
 
   // ---- キー操作 ----
+  const closedByEnter = useRef(false)
   const onKeyDown = (e: KeyboardEvent) => {
     const el = e.target as HTMLElement
     if (e.isComposing || e.keyCode === 229) {
@@ -256,6 +257,9 @@ export function App() {
       return
     }
     if (dialog) return
+    // ダイアログを閉じた Enter を押し続けても、本文に改行を入れない
+    if (e.key !== 'Enter' || !e.repeat) closedByEnter.current = false
+    else if (closedByEnter.current) { e.preventDefault(); return }
     if (e.altKey && !e.ctrlKey && !e.metaKey) {
       const i = MENU_KEYS.indexOf(e.code)
       if (i >= 0) { e.preventDefault(); setContext(null); setMenu(i) }
@@ -315,6 +319,13 @@ export function App() {
     }
   }, [])
 
+  // モーダルが開いている間は本文へフォーカスを移せないため、閉じ終わってから戻す
+  const hadDialog = useRef(false)
+  useEffect(() => {
+    if (!dialog && hadDialog.current) { closedByEnter.current = true; refocus() }
+    hadDialog.current = dialog !== null
+  }, [dialog, refocus])
+
   const Dialog = dialog && DIALOGS[dialog]
   return (
     <div className="print-root flex h-full flex-col bg-stone-200 text-stone-900">
@@ -327,7 +338,7 @@ export function App() {
       </div>
       <StatusBar s={s} message={message} toggleOverwrite={commands.overwrite.run} />
       {context && <ContextMenu {...context} items={buildContextMenu(commands)} onClose={() => { setContext(null); refocus() }} />}
-      {Dialog && <Dialog s={s} dispatch={dispatch} onClose={() => { setDialog(null); refocus() }} />}
+      {Dialog && <Dialog s={s} dispatch={dispatch} onClose={() => setDialog(null)} />}
     </div>
   )
 }

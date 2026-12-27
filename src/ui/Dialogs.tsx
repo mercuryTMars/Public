@@ -3,7 +3,9 @@ import { fitWarning, geometry } from '../editor/geometry'
 import { LIMITS } from '../io/format'
 import { countChars, sliceRange } from '../model/edit'
 import { getLayout } from '../model/layout'
-import type { DocSettings } from '../model/types'
+import { groupRange, MAX_GROUP } from '../model/ruby'
+import { isHalf } from '../model/text'
+import type { DocSettings, Pos } from '../model/types'
 import { annotationTarget, type Action, type EditorState } from '../state/editor'
 
 function Modal({ title, onClose, onSubmit, submitLabel = 'OK', disabled, children }: {
@@ -35,21 +37,56 @@ function Modal({ title, onClose, onSubmit, submitLabel = 'OK', disabled, childre
 interface Props { s: EditorState; dispatch: Dispatch<Action>; onClose: () => void }
 
 export function RubyDialog({ s, dispatch, onClose }: Props) {
-  const [target] = useState(() => annotationTarget(s)!)
+  const [target] = useState((): [Pos, Pos] => {
+    const [a, b] = annotationTarget(s)!
+    // 熟語のルビの中にカーソルがあれば、熟語全体を対象にする
+    const r = a.p === b.p ? groupRange(s.doc.paragraphs[a.p].cells, a.o) : null
+    return r && b.o <= r.end ? [{ p: a.p, o: r.start }, { p: a.p, o: r.end }] : [a, b]
+  })
   const [cells] = useState(() => sliceRange(s.doc, target[0], target[1]).flat())
   const [values, setValues] = useState(() => cells.map((c) => c.ruby))
   const usable = (char: string) => char.trim() !== ''
+  const canGroup = target[0].p === target[1].p && cells.length > 1 && cells.length <= MAX_GROUP && cells.every((c) => usable(c.char) && !isHalf(c.char))
+  const [grouped, setGrouped] = useState(() => {
+    const r = groupRange(cells, 0)
+    return canGroup && r?.end === cells.length
+  })
+  const [whole, setWhole] = useState(() => (grouped ? cells[0].ruby : cells.map((c) => c.ruby).join('')))
+  const submit = () => {
+    dispatch({
+      type: 'annotate', at: target[0],
+      values: grouped && whole
+        ? cells.map((_, at) => ({ ruby: at ? '' : whole, group: { at, of: cells.length } }))
+        : cells.map((_, i) => ({ ruby: grouped ? '' : values[i], group: undefined })),
+    })
+    // 選択を残すと、続けて押した Enter や文字で本文が置き換わって消える
+    dispatch({ type: 'caret', pos: target[1], extend: false })
+  }
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key !== 'Enter') return
     // 変換を確定する Enter では次へ進まない
     if (e.nativeEvent.isComposing || e.keyCode === 229) return
-    const inputs = [...e.currentTarget.form!.querySelectorAll('input')]
+    const inputs = [...e.currentTarget.form!.querySelectorAll<HTMLInputElement>('input:not([type=radio])')]
     const next = inputs[inputs.indexOf(e.currentTarget) + 1]
     if (next) { e.preventDefault(); next.focus() }
   }
   return (
     <Modal title="ふりがな（ルビ）" onClose={onClose}
-      onSubmit={() => dispatch({ type: 'annotate', at: target[0], values: values.map((ruby) => ({ ruby })) })}>
+      onSubmit={submit}>
+      {canGroup && (
+        <div className="mb-3 flex gap-4 text-xs">
+          <label className="flex items-center gap-1"><input type="radio" name="ruby-mode" checked={!grouped} onChange={() => setGrouped(false)} />1文字ずつ付ける</label>
+          <label className="flex items-center gap-1"><input type="radio" name="ruby-mode" checked={grouped} onChange={() => setGrouped(true)} />熟語にまとめて付ける</label>
+        </div>
+      )}
+      {grouped ? (
+        <label className="block text-center text-xl">
+          <input className="field text-center" value={whole} aria-label="熟語のルビ" autoFocus spellCheck={false} autoCorrect="off" autoCapitalize="off" autoComplete="off"
+            onKeyDown={(e) => { if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault() }}
+            onChange={(e) => setWhole(e.target.value)} />
+          {cells.map((c) => c.char).join('')}
+        </label>
+      ) : <>
       <p className="mb-3 text-xs text-stone-600">1文字ずつ入力します。Enterで次の文字へ進みます。</p>
       <div className="flex max-w-xl flex-wrap gap-2">
         {cells.map((c, i) => usable(c.char) && (
@@ -60,6 +97,7 @@ export function RubyDialog({ s, dispatch, onClose }: Props) {
           </label>
         ))}
       </div>
+      </>}
     </Modal>
   )
 }
