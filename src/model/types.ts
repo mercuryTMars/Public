@@ -71,6 +71,11 @@ export const DEFAULT_SETTINGS: DocSettings = {
   marginMm: { top: 30, bottom: 30, left: 30, right: 30 },
 }
 
+/** 漢文用の書式。行間を広げ、ルビ・送り仮名・返り点を読める大きさで置く。用紙・余白・フォントは変えない */
+export const KANBUN_SETTINGS = {
+  writingMode: 'vertical', charsPerLine: 20, linesPerPage: 12, fontSizePt: 18,
+} as const satisfies Partial<DocSettings>
+
 export const newDoc = (settings: DocSettings = DEFAULT_SETTINGS): JDoc => ({
   format: 'jdoc',
   version: 1,

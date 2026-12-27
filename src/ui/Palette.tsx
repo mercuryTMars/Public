@@ -139,7 +139,7 @@ function KanbunPanel({ s, dispatch, c, refocus }: Props) {
       </fieldset>
       {g.leading < g.fontPx * 1.8 && (
         <p className="border border-amber-600 bg-amber-50 p-1.5 text-xs text-amber-900">
-          行間が狭いため、ルビや訓点が隣の行に近づきます。行数を減らすか、用紙を横向きにすると読みやすくなります。
+          行間が狭いため、ルビや訓点が隣の行に近づきます。行数を減らすか、書式メニューの「漢文用の書式」を選ぶと読みやすくなります。
         </p>
       )}
       <button className="btn w-full" onMouseDown={keepFocus}
@@ -162,6 +162,7 @@ function StylePanel({ s, dispatch, c }: Props) {
         <NumberField label="1ページの行数" value={settings.linesPerPage} range={LIMITS.linesPerPage} onCommit={(linesPerPage) => dispatch({ type: 'settings', patch: { linesPerPage } })} />
       </div>
       <CommandButton it={{ ...c.settings, label: '用紙・余白の設定...' }} />
+      <CommandButton it={{ ...c.kanbunStyle, label: '漢文用の書式にする' }} />
       <CommandButton it={c.kinsoku} />
       {warning && <p role="alert" className="border border-amber-600 bg-amber-50 p-1.5 text-xs text-amber-900">{warning}</p>}
     </div>

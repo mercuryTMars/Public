@@ -24,7 +24,15 @@ function Notes({ cell, vertical, pitch, leading, fontPx }: { cell: Cell } & Pick
   const shared = vertical && !!cell.ruby && !!cell.okurigana
   const rubySize = fit(cell.ruby, shared ? pitch * 0.6 : pitch * 1.2)
   const okuriSize = fit(cell.okurigana, shared ? pitch * 0.6 : pitch)
-  const kaeriSize = fit(cell.kaeriten, pitch)
+  // 長い送り仮名は少し上から始め、次の字の送り仮名とつながって見えないようにする
+  const okuriTop = shared ? '62%' : Math.min(pitch * 0.5, pitch * 1.35 - okuriSize * cell.okurigana.length)
+  const beside = fit(cell.kaeriten, pitch)
+  // 縦書きの返り点は、字間が空いていれば字の下の左寄りに大きく置く。空きが無ければ字の左に小さく置く
+  const gap = pitch - fontPx
+  const marks = Math.max(1, cell.kaeriten.length)
+  const below = Math.min(fontPx * (marks > 1 ? 0.5 : 0.65), (gap * 1.15) / marks)
+  const kaeriBelow = vertical && below > beside
+  const kaeriSize = kaeriBelow ? below : beside
   const edge = (leading + fontPx) / 2
   const at = (style: CSSProperties, size: number): CSSProperties => ({
     position: 'absolute', whiteSpace: 'nowrap', lineHeight: 1, fontSize: size, ...style,
@@ -34,8 +42,12 @@ function Notes({ cell, vertical, pitch, leading, fontPx }: { cell: Cell } & Pick
       {cell.ruby && (
         <span style={at(shared ? { left: edge, top: 0 } : { left: edge, top: '50%', transform: 'translateY(-50%)' }, rubySize)}>{cell.ruby}</span>
       )}
-      {cell.okurigana && <span style={at({ left: edge, top: shared ? '62%' : '50%' }, okuriSize)}>{cell.okurigana}</span>}
-      {cell.kaeriten && <span style={at({ right: edge, top: '55%' }, kaeriSize)}>{cell.kaeriten}</span>}
+      {cell.okurigana && <span style={at({ left: edge, top: okuriTop }, okuriSize)}>{cell.okurigana}</span>}
+      {cell.kaeriten && (
+        <span style={at(kaeriBelow
+          ? { left: (leading - fontPx) / 2 - kaeriSize * 0.4, top: (pitch + fontPx + gap - kaeriSize * marks) / 2 }
+          : { right: edge, top: '55%' }, kaeriSize)}>{cell.kaeriten}</span>
+      )}
     </>
   ) : (
     <>

@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { deserialize, serialize } from '../io/format'
+import { initialState, reducer } from '../state/editor'
 import { collectEdges, mergeEdges, setEdge, setRect, setWritingMode } from './borders'
-import { backspace, cellsToText, countChars, deleteForward, deleteRange, enter, insertText, mapRange } from './edit'
+import { backspace, cellsToText, countChars, deleteForward, deleteRange, enter, insertText, mapRange, textToCells } from './edit'
 import { getLayout, posToVisual, visualToPos } from './layout'
 import { splitChars } from './text'
-import { DEFAULT_SETTINGS, newDoc, type JDoc } from './types'
+import { DEFAULT_SETTINGS, KANBUN_SETTINGS, newDoc, type JDoc } from './types'
 
 const make = (text: string, over: Partial<JDoc['settings']> = {}) =>
   insertText(newDoc({ ...DEFAULT_SETTINGS, charsPerLine: 5, linesPerPage: 5, ...over }), { p: 0, o: 0 }, text, false).doc
@@ -162,5 +163,15 @@ describe('保存形式', () => {
   it('文字数を変えても内容は失われない', () => {
     const d = make('あいうえおかきくけこ')
     expect(text({ ...d, settings: { ...d.settings, charsPerLine: 7 } })).toBe(text(d))
+  })
+})
+
+describe('漢文用の書式', () => {
+  it('内容と用紙を保ち、1回で元に戻せる', () => {
+    const typed = reducer(initialState(), { type: 'insert', parts: textToCells('学而時習之') })
+    const s = reducer(typed, { type: 'settings', patch: KANBUN_SETTINGS })
+    expect(s.doc.settings).toEqual({ ...typed.doc.settings, ...KANBUN_SETTINGS })
+    expect(s.doc.paragraphs).toEqual(typed.doc.paragraphs)
+    expect(reducer(s, { type: 'undo' }).doc).toBe(typed.doc)
   })
 })
