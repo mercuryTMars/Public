@@ -1,13 +1,10 @@
 import type { Frame } from '../model/layout'
-import type { DocSettings, Paper } from '../model/types'
+import { paperMm } from '../model/scale'
+import type { DocSettings } from '../model/types'
 
 const PX_PER_MM = 96 / 25.4
-const PAPER_MM: Record<Paper, [number, number]> = { A4: [210, 297], B5: [182, 257], A3: [297, 420], B4: [257, 364] }
 
-export function paperMm(s: DocSettings) {
-  const [w, h] = PAPER_MM[s.paper]
-  return s.orientation === 'portrait' ? { w, h } : { w: h, h: w }
-}
+export const ptToPx = (pt: number) => (pt * 96) / 72
 
 /** 用紙と方眼の寸法（CSS px）。cw, ch は用紙上の1マスの幅と高さ */
 export function geometry(s: DocSettings) {
@@ -31,7 +28,7 @@ export function geometry(s: DocSettings) {
     gap,
     cw: vertical ? leading : pitch,
     ch: vertical ? pitch : leading,
-    fontPx: (s.fontSizePt * 96) / 72,
+    fontPx: ptToPx(s.fontSizePt),
   }
 }
 export type Geometry = ReturnType<typeof geometry>
@@ -82,11 +79,11 @@ const FONT_STACK = {
 export const fontStack = (family: string) =>
   family === 'mincho' || family === 'gothic' ? FONT_STACK[family] : `"${family}",${FONT_STACK.mincho}`
 
-/** 枠の中の行・単位範囲 → 枠内の長方形（px） */
-export function unitRect(g: FrameGeometry, line: number, from: number, to: number) {
+/** 枠の中の行・単位範囲 → 枠内の長方形（px）。rows は行が使う方眼の行数 */
+export function unitRect(g: FrameGeometry, line: number, from: number, to: number, rows = 1) {
   const a = (from / 2) * g.pitch
   const len = ((to - from) / 2) * g.pitch
   return g.vertical
-    ? { left: (g.cols - 1 - line) * g.cw, top: a, width: g.cw, height: len }
-    : { left: a, top: line * g.ch, width: len, height: g.ch }
+    ? { left: (g.cols - line - rows) * g.cw, top: a, width: g.cw * rows, height: len }
+    : { left: a, top: line * g.ch, width: len, height: g.ch * rows }
 }

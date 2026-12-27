@@ -1,5 +1,5 @@
 import { replaceParagraph } from './edit'
-import { cellAt, getLayout, lineEndUnit, lineIn } from './layout'
+import { cellAt, getLayout, lineIn, usedSlots, type VisualLine } from './layout'
 import {
   EMPTY_CELL, hasBorders, NO_BORDERS, SIDES,
   type Borders, type JDoc, type LineStyle, type Side, type WritingMode,
@@ -46,7 +46,7 @@ function ensureLine(doc: JDoc, frame: number, local: number): JDoc {
   if (local < target.count) return doc
   let missing = local + 1 - target.count
   for (let i = frame; frames[i].count === 0; i--) missing += frames[i - 1].capacity - frames[i - 1].count
-  const p = lines[target.first + target.count - 1].p
+  const p = lines[target.first + target.n - 1].p
   const extra = Array.from({ length: missing }, () => ({ cells: [] }))
   return { ...doc, paragraphs: [...doc.paragraphs.slice(0, p + 1), ...extra, ...doc.paragraphs.slice(p + 1)] }
 }
@@ -55,11 +55,12 @@ function ensureLine(doc: JDoc, frame: number, local: number): JDoc {
 function ensureCell(doc: JDoc, frame: number, local: number, slot: number): JDoc {
   doc = ensureLine(doc, frame, local)
   const line = lineIn(doc, frame, local)
-  if (cellAt(doc, line, slot)) return doc
+  if (line < 0 || cellAt(doc, line, slot)) return doc
   const l = getLayout(doc).lines[line]
-  const used = Math.ceil(lineEndUnit(doc, l) / 2)
+  const used = usedSlots(l)
+  const room = Math.floor((getLayout(doc).frames[frame].chars - used) / l.mag)
   // 折り返しの途中（禁則の追い出しでできた空き）では行末まで埋め、後ろの文字を動かさない
-  const count = (l.isLast ? slot + 1 : getLayout(doc).frames[frame].chars) - used
+  const count = l.isLast ? Math.min(room, Math.floor((slot - used) / l.mag) + 1) : room
   const cells = [...doc.paragraphs[l.p].cells]
   cells.splice(l.end, 0, ...Array.from({ length: count }, () => EMPTY_CELL))
   return replaceParagraph(doc, l.p, { cells })
@@ -72,9 +73,8 @@ function updateSide(doc: JDoc, line: number, slot: number, side: Side, style: Li
   const next = [...cells]
   let changed = false
   // 半角2文字のマスでは、先頭の文字だけが罫線を持つ
-  const second = cells[at.o + 1]
-  const inSlot = second && getLayout(doc).lines[line].end > at.o + 1 &&
-    getLayout(doc).lines[line].cols[at.o + 1] >> 1 === slot ? 2 : 1
+  const l = getLayout(doc).lines[line]
+  const inSlot = l.end > at.o + 1 && l.slots[at.o + 1] === l.slots[at.o] ? 2 : 1
   for (let i = 0; i < inSlot; i++) {
     const c = cells[at.o + i]
     const value = i === 0 ? style : null
@@ -99,16 +99,34 @@ export function setEdge(doc: JDoc, frame: number, edge: Edge, style: LineStyle |
   ).filter((c) => c.x >= 0 && c.y >= 0 && c.x < cols && c.y < rows)
   if (!candidates.length) return doc
 
+  const { lines, frames } = getLayout(doc)
+  const { chars } = frames[frame]
   const located = candidates.map((c) => {
     const s = gridToSlot(doc, frame, c.x, c.y)
     const line = lineIn(doc, frame, s.line)
     const at = cellAt(doc, line, s.slot)
-    const rank = at ? (doc.paragraphs[at.p].cells[at.o].char ? 2 : 1) : 0
-    return { ...c, local: s.line, slot: s.slot, rank }
+    const cell = at && doc.paragraphs[at.p].cells[at.o]
+    const l = lines[line] as VisualLine | undefined
+    const big = !!l && ((at ? l.mags[at.o] : l.mag) > 1 || l.rows > 1)
+    // 大きい文字の行の端で、大きいマスが入らずに余った場所には線を持たせられない
+    const used = l ? usedSlots(l) : 0
+    const spare = !!l && !at && s.slot >= used + Math.floor((chars - used) / l.mag) * l.mag
+    // 大きいマスの辺は1本で複数のマスにまたがる。すでに線があれば、残りが消えないようそのまま持たせる
+    const rank = spare ? -1 : !cell ? 0 : big && cell.borders[c.side] ? 3 : cell.char ? 2 : 1
+    return { ...c, local: s.line, slot: s.slot, rank, at }
   })
+  // 大きい文字の内側は通さない
+  const [one, two] = located
+  if (one.at && two?.at && one.at.p === two.at.p && one.at.o === two.at.o) return doc
   // 文字のある側のマスに持たせ、文字と一緒に動くようにする
   const owner = located.reduce((a, b) => (b.rank > a.rank ? b : a))
-  if (style) doc = ensureCell(doc, frame, owner.local, owner.slot)
+  if (owner.rank < 0) return doc
+  if (style) {
+    const filled = ensureCell(doc, frame, owner.local, owner.slot)
+    // 次の段へ続く行の後ろなど、マスを補えない場所には引かない
+    if (!cellAt(filled, lineIn(filled, frame, owner.local), owner.slot)) return doc
+    doc = filled
+  }
   for (const c of located) doc = updateSide(doc, lineIn(doc, frame, c.local), c.slot, c.side, c === owner ? style : null)
   return doc
 }
@@ -131,21 +149,28 @@ const STRENGTH: Record<LineStyle, number> = { dashed: 1, solid: 2, double: 3, th
 /** 枠の中の罫線を、辺として重複なく集める */
 export function collectEdges(doc: JDoc, frame: number): { edge: Edge; style: LineStyle }[] {
   const { lines, frames } = getLayout(doc)
-  const { first, count } = frames[frame]
+  const { first, n } = frames[frame]
   const found = new Map<string, { edge: Edge; style: LineStyle }>()
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; i < n; i++) {
     const line = lines[first + i]
     const { cells } = doc.paragraphs[line.p]
     for (let o = line.start; o < line.end; o++) {
       if (!hasBorders(cells[o])) continue
-      const g = slotToGrid(doc, frame, i, line.cols[o] >> 1)
+      // 文字が使うマスの両端。大きい文字の辺は、外側のマスの辺をつないで作る
+      const slot = line.slots[o]
+      const a = slotToGrid(doc, frame, line.local, slot)
+      const b = slotToGrid(doc, frame, line.local + line.rows - 1, slot + line.mags[o] - 1)
+      const [x0, x1] = a.x < b.x ? [a.x, b.x] : [b.x, a.x]
       for (const side of SIDES) {
         const style = cells[o].borders[side]
         if (!style) continue
-        const edge = edgeOfSide(g.x, g.y, side)
-        const key = `${edge.dir}${edge.x},${edge.y}`
-        const old = found.get(key)
-        if (!old || STRENGTH[style] > STRENGTH[old.style]) found.set(key, { edge, style })
+        const across = side === 'top' || side === 'bottom'
+        for (let k = across ? x0 : a.y; k <= (across ? x1 : b.y); k++) {
+          const edge = across ? edgeOfSide(k, side === 'top' ? a.y : b.y, side) : edgeOfSide(side === 'left' ? x0 : x1, k, side)
+          const key = `${edge.dir}${edge.x},${edge.y}`
+          const old = found.get(key)
+          if (!old || STRENGTH[style] > STRENGTH[old.style]) found.set(key, { edge, style })
+        }
       }
     }
   }

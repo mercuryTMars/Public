@@ -6,23 +6,24 @@ import { MAX_GROUP } from '../model/ruby'
 import { isCombined, splitChars } from '../model/text'
 
 /** 保存形式。属性のない文字は文字列だけ、属性があればオブジェクトで書く */
-type SavedCell = string | { char: string; ruby?: string; okurigana?: string; kaeriten?: string; borders?: Partial<Borders>; group?: [number, number] }
+type SavedCell = string | { char: string; ruby?: string; okurigana?: string; kaeriten?: string; borders?: Partial<Borders>; group?: [number, number]; sizePt?: number }
 
 export class FormatError extends Error {}
 
 function saveCell(c: Cell): SavedCell {
-  if (!c.ruby && !c.okurigana && !c.kaeriten && !c.group && !hasBorders(c)) return c.char
+  if (!c.ruby && !c.okurigana && !c.kaeriten && !c.group && c.sizePt === undefined && !hasBorders(c)) return c.char
   const out: Exclude<SavedCell, string> = { char: c.char }
   if (c.ruby) out.ruby = c.ruby
   if (c.okurigana) out.okurigana = c.okurigana
   if (c.kaeriten) out.kaeriten = c.kaeriten
   if (c.group) out.group = [c.group.at, c.group.of]
+  if (c.sizePt !== undefined) out.sizePt = c.sizePt
   if (hasBorders(c)) out.borders = Object.fromEntries(SIDES.filter((s) => c.borders[s]).map((s) => [s, c.borders[s]]))
   return out
 }
 
 export const serialize = (doc: JDoc): string =>
-  JSON.stringify({ ...doc, paragraphs: doc.paragraphs.map((p) => ({ cells: p.cells.map(saveCell), ...(p.span && { span: true }) })) })
+  JSON.stringify({ ...doc, paragraphs: doc.paragraphs.map((p) => ({ cells: p.cells.map(saveCell), ...(p.span && { span: true }), ...(p.sizePt !== undefined && { sizePt: p.sizePt }) })) })
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
@@ -57,10 +58,15 @@ function loadCell(v: unknown): Cell {
     if (!Number.isInteger(at) || !Number.isInteger(of) || at < 0 || at >= of || of > MAX_GROUP) fail('熟語のルビ')
     group = { at, of }
   }
-  return { ...(group && { group }), char, ruby: str('ruby'), okurigana: str('okurigana'), kaeriten: str('kaeriten'), borders }
+  return { ...(group && { group }), ...(src.sizePt !== undefined && { sizePt: loadSize(src.sizePt) }), char, ruby: str('ruby'), okurigana: str('okurigana'), kaeriten: str('kaeriten'), borders }
 }
 
 export const LIMITS = { charsPerLine: [5, 80], linesPerPage: [5, 80], fontSizePt: [5, 72], margin: [0, 80], columnGapMm: [0, 30] } as const
+
+function loadSize(v: unknown): number {
+  const [min, max] = LIMITS.fontSizePt
+  return typeof v === 'number' && v >= min && v <= max ? v : fail('文字サイズ')
+}
 
 function loadSettings(v: unknown): DocSettings {
   if (!isObj(v)) fail('設定')
@@ -97,14 +103,16 @@ export function deserialize(text: string): JDoc {
     throw new FormatError('文書ファイルとして読み取れませんでした。')
   }
   if (!isObj(raw) || raw.format !== 'jdoc') throw new FormatError('このアプリの文書ファイル（.jdoc）ではありません。')
-  // 版1には段組の設定が無く、既定値（1段組）で補う。版2には熟語のルビ、版3には縦中横のまとまりが無い
-  if (![1, 2, 3, 4].includes(raw.version as number)) throw new FormatError(`対応していないファイルの版です（version ${String(raw.version)}）。`)
+  // 版1には段組の設定が無く、既定値（1段組）で補う。版2には熟語のルビ、版3には縦中横のまとまり、版4には行ごと・文字ごとの文字サイズが無い
+  if (![1, 2, 3, 4, 5].includes(raw.version as number)) throw new FormatError(`対応していないファイルの版です（version ${String(raw.version)}）。`)
   if (!Array.isArray(raw.paragraphs) || raw.paragraphs.length === 0) fail('本文')
   return {
     format: 'jdoc',
-    version: 4,
+    version: 5,
     settings: loadSettings(raw.settings),
     paragraphs: raw.paragraphs.map((p: unknown) =>
-      isObj(p) && Array.isArray(p.cells) ? { cells: p.cells.map(loadCell), ...(p.span === true && { span: true as const }) } : fail('段落')),
+      isObj(p) && Array.isArray(p.cells)
+        ? { cells: p.cells.map(loadCell), ...(p.span === true && { span: true as const }), ...(p.sizePt !== undefined && { sizePt: loadSize(p.sizePt) }) }
+        : fail('段落')),
   }
 }

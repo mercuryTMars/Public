@@ -1,4 +1,5 @@
 import { getLayout, posToVisual } from './layout'
+import { Placer, scaleOf } from './scale'
 import { isCombined, isHalf, splitChars, widthOf } from './text'
 import {
   comparePos, EMPTY_CELL, hasBorders, makeCell, NO_BORDERS,
@@ -12,10 +13,13 @@ export interface EditResult {
 
 const withParagraphs = (doc: JDoc, paragraphs: Paragraph[]): JDoc => ({ ...doc, paragraphs })
 
+/** 段落の、本文以外の指定（段抜き・文字の大きさ） */
+const styleOf = ({ cells: _, ...style }: Paragraph): Omit<Paragraph, 'cells'> => style
+
 export function replaceParagraph(doc: JDoc, p: number, ...next: Paragraph[]): JDoc {
-  // 段抜きの指定は、置き換えた先頭の段落が引き継ぐ
+  // 段抜きと文字の大きさは、置き換えた先頭の段落が引き継ぐ
   const [first, ...rest] = next
-  const kept = doc.paragraphs[p].span ? { ...first, span: true as const } : first
+  const kept = { ...styleOf(doc.paragraphs[p]), ...first }
   return withParagraphs(doc, [...doc.paragraphs.slice(0, p), kept, ...rest, ...doc.paragraphs.slice(p + 1)])
 }
 
@@ -24,43 +28,54 @@ export const mergeBorders = (a: Borders, b: Borders): Borders =>
     top: b.top ?? a.top, bottom: b.bottom ?? a.bottom, left: b.left ?? a.left, right: b.right ?? a.right,
   }
 
-const align = (u: number) => u + (u % 2)
+/** 文字の大きさを決め直す。undefined なら指定を外す */
+export function resized(cell: Cell, sizePt: number | undefined): Cell {
+  if (cell.sizePt === sizePt) return cell
+  const { sizePt: _, ...rest } = cell
+  return sizePt === undefined ? rest : { ...rest, sizePt }
+}
 
 /** 1つの段落へ文字を入れる。cells を直接書き換え、次の位置を返す */
-function putCells(cells: Cell[], offset: number, added: Cell[], overwrite: boolean, lineStart: number): number {
-  let unit = 0
-  for (let i = lineStart; i < offset; i++) {
-    const w = widthOf(cells[i].char)
-    unit = (w === 2 ? align(unit) : unit) + w
-  }
-  for (const cell of added) {
-    const w = widthOf(cell.char)
-    const newEnd = (w === 2 ? align(unit) : unit) + w
+function putCells(cells: Cell[], offset: number, added: Cell[], overwrite: boolean, lineStart: number, magOf: (c: Cell) => number): number {
+  const placer = new Placer()
+  const put = (c: Cell) => placer.put(isHalf(c.char), magOf(c))
+  for (let i = lineStart; i < offset; i++) put(cells[i])
+  // 同じ大きさの文字に挟まれた位置に入れた文字は、その大きさに揃える。端に入れた文字は段落の大きさになる
+  const between = offset > 0 && cells[offset - 1].sizePt === cells[offset]?.sizePt ? cells[offset]?.sizePt : undefined
+  for (const plain of added) {
     const next = cells[offset] as Cell | undefined
+    // 置き換える文字があれば、その大きさを引き継ぐ
+    const replaced = next && (overwrite || next.char === '') ? next.sizePt : between
+    const cell = resized(plain, plain.sizePt ?? replaced)
+    const half = isHalf(cell.char)
+    const w = widthOf(cell.char) * magOf(cell)
+    const joins = placer.joins(half, magOf(cell))
+    const before = placer.copy()
+    const start = placer.put(half, magOf(cell))
+    const newEnd = start + w
     let end = offset
     let borders = cell.borders
     if (overwrite) {
       // 後ろの文字の位置が変わらないよう、重なる文字だけを置き換える
-      let v = unit
+      let v = 0
       while (end < cells.length) {
         const old = cells[end]
-        const ow = widthOf(old.char)
-        const at = ow === 2 ? align(v) : v
+        const at = before.peek(isHalf(old.char), magOf(old)).at
         if (at >= newEnd) break
+        before.put(isHalf(old.char), magOf(old))
         borders = mergeBorders(old.borders, borders)
-        v = at + ow
+        v = at + widthOf(old.char) * magOf(old)
         end++
       }
       const pad = v > newEnd && end < cells.length && isHalf(cells[end].char)
-      cells.splice(offset, end - offset, { ...cell, borders }, ...(pad ? [makeCell(' ')] : []))
+      cells.splice(offset, end - offset, { ...cell, borders }, ...(pad ? [resized(makeCell(' '), cell.sizePt)] : []))
     } else {
       // 空マスには書き込む。文字のあるマスでは後ろへずらす
-      const fill = next?.char === '' && !(w === 1 && unit % 2)
+      const fill = next?.char === '' && !joins
       if (fill) borders = mergeBorders(next.borders, borders)
       cells.splice(offset, fill ? 1 : 0, { ...cell, borders })
     }
     offset++
-    unit = newEnd
   }
   return offset
 }
@@ -68,19 +83,22 @@ function putCells(cells: Cell[], offset: number, added: Cell[], overwrite: boole
 /** 段落の配列を挿入する。要素の境目が改行になる */
 export function insertCells(doc: JDoc, pos: Pos, parts: Cell[][], overwrite: boolean): EditResult {
   const vis = getLayout(doc).lines[posToVisual(doc, pos).line]
-  const cells = [...doc.paragraphs[pos.p].cells]
+  const par = doc.paragraphs[pos.p]
+  const cells = [...par.cells]
+  const chars = getLayout(doc).frames[vis.frame].chars
+  const magOf = (c: Cell) => scaleOf(doc.settings, c.sizePt ?? par.sizePt, chars).mag
   if (parts.length === 1) {
-    const o = putCells(cells, pos.o, parts[0], overwrite, vis.start)
+    const o = putCells(cells, pos.o, parts[0], overwrite, vis.start, magOf)
     return { doc: replaceParagraph(doc, pos.p, { cells }), pos: { p: pos.p, o } }
   }
   const tail = cells.splice(pos.o)
-  putCells(cells, pos.o, parts[0], false, vis.start)
-  // 段抜きの行の途中で改行したときは後ろにも引き継ぎ、行末で改行したときは普通の段落に戻す
-  const span = doc.paragraphs[pos.p].span && tail.length > 0 ? { span: true as const } : {}
-  const middle = parts.slice(1, -1).map((c) => ({ cells: c, ...span }))
+  putCells(cells, pos.o, parts[0], false, vis.start, magOf)
+  // 段抜きや大きい文字の行の途中で改行したときは後ろにも引き継ぎ、行末で改行したときは普通の段落に戻す
+  const style = tail.length > 0 ? styleOf(doc.paragraphs[pos.p]) : {}
+  const middle = parts.slice(1, -1).map((c) => ({ cells: c, ...style }))
   const last = parts[parts.length - 1]
   return {
-    doc: replaceParagraph(doc, pos.p, { cells }, ...middle, { cells: [...last, ...tail], ...span }),
+    doc: replaceParagraph(doc, pos.p, { cells }, ...middle, { cells: [...last, ...tail], ...style }),
     pos: { p: pos.p + parts.length - 1, o: last.length },
   }
 }
@@ -100,7 +118,8 @@ export function sliceRange(doc: JDoc, a: Pos, b: Pos): Cell[][] {
   )
 }
 
-export const blank = (c: Cell): Cell => ({ ...(isHalf(c.char) ? makeCell(' ') : EMPTY_CELL), borders: c.borders })
+export const blank = (c: Cell): Cell =>
+  resized({ ...(isHalf(c.char) ? makeCell(' ') : EMPTY_CELL), borders: c.borders }, c.sizePt)
 
 /** 範囲内のすべての文字を変換する */
 export function mapRange(doc: JDoc, a: Pos, b: Pos, fn: (c: Cell) => Cell): JDoc {
@@ -119,8 +138,10 @@ export function deleteRange(doc: JDoc, a: Pos, b: Pos, overwrite: boolean): Edit
   const pos = { p: s.p, o: s.o }
   if (overwrite) return { doc: mapRange(doc, s, e, blank), pos }
   const cells = [...doc.paragraphs[s.p].cells.slice(0, s.o), ...doc.paragraphs[e.p].cells.slice(e.o)]
+  // 空の段落とつなぐときは、文字のある側の指定（段抜き・文字の大きさ）を残す
+  const style = styleOf(doc.paragraphs[doc.paragraphs[s.p].cells.length ? s.p : e.p])
   return {
-    doc: withParagraphs(doc, [...doc.paragraphs.slice(0, s.p), { ...doc.paragraphs[s.p], cells }, ...doc.paragraphs.slice(e.p + 1)]),
+    doc: withParagraphs(doc, [...doc.paragraphs.slice(0, s.p), { ...style, cells }, ...doc.paragraphs.slice(e.p + 1)]),
     pos,
   }
 }
@@ -162,7 +183,36 @@ export function enter(doc: JDoc, pos: Pos, overwrite: boolean): EditResult {
 export function setSpan(doc: JDoc, a: Pos, b: Pos, on: boolean): JDoc {
   const [s, e] = order(a, b)
   return withParagraphs(doc, doc.paragraphs.map((par, p) =>
-    p < s.p || p > e.p || !!par.span === on ? par : on ? { ...par, span: true } : { cells: par.cells }))
+    p < s.p || p > e.p || !!par.span === on ? par : on ? { ...par, span: true } : without(par, 'span')))
+}
+
+function without(par: Paragraph, key: 'span' | 'sizePt'): Paragraph {
+  const next = { ...par }
+  delete next[key]
+  return next
+}
+
+/** 範囲にかかる段落の文字の大きさを変える。null で文書の文字サイズに戻す */
+export function setSize(doc: JDoc, a: Pos, b: Pos, sizePt: number | null): JDoc {
+  const [s, e] = order(a, b)
+  // 行末の改行まで選んだだけの次の段落には広げない
+  const last = e.p > s.p && e.o === 0 ? e.p - 1 : e.p
+  const value = sizePt === null || sizePt === doc.settings.fontSizePt ? undefined : sizePt
+  if (doc.paragraphs.slice(s.p, last + 1).every((par) => par.sizePt === value)) return doc
+  return withParagraphs(doc, doc.paragraphs.map((par, p) =>
+    p < s.p || p > last || par.sizePt === value ? par : value === undefined ? without(par, 'sizePt') : { ...par, sizePt: value }))
+}
+
+/** 範囲の文字だけ大きさを変える。null で行の大きさに戻す */
+export const setCharSize = (doc: JDoc, a: Pos, b: Pos, sizePt: number | null): JDoc => {
+  const [s, e] = order(a, b)
+  const parts = sliceRange(doc, s, e)
+  // 行の大きさと同じなら、指定を持たせない
+  const wanted = (p: number) => (sizePt === null || sizePt === (doc.paragraphs[p].sizePt ?? doc.settings.fontSizePt) ? undefined : sizePt)
+  if (parts.every((cells, i) => cells.every((c) => c.sizePt === wanted(s.p + i)))) return doc
+  return withParagraphs(doc, doc.paragraphs.map((par, p) => (p < s.p || p > e.p ? par : {
+    ...par, cells: par.cells.map((c, o) => ((p > s.p || o >= s.o) && (p < e.p || o < e.o) ? resized(c, wanted(p)) : c)),
+  })))
 }
 
 /** プレーンテキスト化。途中の空マスは全角スペース、行末の空マスは捨てる */

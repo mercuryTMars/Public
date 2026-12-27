@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import type { Dispatch } from 'react'
 import { combine, combinedAt } from '../model/combine'
+import { sliceRange } from '../model/edit'
 import { B4_PRINT_SETTINGS, KANBUN_SETTINGS, type DocSettings, type LineStyle } from '../model/types'
 import { selectionOf, type Action, type EditorState } from '../state/editor'
 
@@ -119,6 +120,17 @@ export function buildCommands(c: CommandContext) {
       label: '段抜き（題名・氏名の行）', enabled: twoColumns, checked: twoColumns && spanned,
       run: () => dispatch({ type: 'span', on: !spanned }),
     },
+    charSize: { label: '選択した文字の大きさ...', run: () => (c.hasSelection ? palette('style')() : c.notify('大きさを変える文字を選択してください。')) },
+    charSizeReset: {
+      label: '選択した文字を行の大きさに戻す',
+      enabled: c.hasSelection && sliceRange(s.doc, from, to).some((cells) => cells.some((x) => x.sizePt !== undefined)),
+      run: () => dispatch({ type: 'charSize', sizePt: null }),
+    },
+    lineSize: { label: '行の文字サイズ...', run: palette('style') },
+    lineSizeReset: {
+      label: '行の文字サイズを標準に戻す', enabled: s.doc.paragraphs.slice(from.p, to.p + 1).some((p) => p.sizePt !== undefined),
+      run: () => dispatch({ type: 'size', sizePt: null }),
+    },
     kinsoku: { label: '禁則処理', checked: settings.kinsoku, run: () => dispatch({ type: 'settings', patch: { kinsoku: !settings.kinsoku } }) },
     docStyle: { label: 'フォント・文書スタイル...', run: palette('style') },
 
@@ -157,14 +169,14 @@ export const buildMenus = (c: Commands): Menu[] => [
   { title: '編集', key: 'E', items: [c.undo, c.redo, null, c.cut, c.copy, c.paste, c.selectAll, null, c.overwrite] },
   { title: '表示', key: 'V', items: [c.grid, c.palette, null, ...c.zoom] },
   { title: '挿入', key: 'I', items: [c.ruby, c.kanbun, null, c.combine] },
-  { title: '書式', key: 'O', items: [c.direction, c.settings, c.kinsoku, null, c.columns, c.span, null, c.kanbunStyle, c.b4Style, null, c.mincho, c.gothic, c.kyokasho, null, c.docStyle] },
+  { title: '書式', key: 'O', items: [c.direction, c.settings, c.kinsoku, null, c.columns, c.span, null, c.charSize, c.charSizeReset, c.lineSize, c.lineSizeReset, null, c.kanbunStyle, c.b4Style, null, c.mincho, c.gothic, c.kyokasho, null, c.docStyle] },
   { title: '罫線', key: 'K', items: [c.border, null, c.pen, c.box, c.eraser, null, ...c.styles, null, c.frame, c.frameGrid, c.frameClear] },
   { title: 'ツール', key: 'T', items: [c.count, c.shortcuts] },
 ]
 
 /** 本文を右クリックしたときのメニュー */
 export const buildContextMenu = (c: Commands): Menu['items'] => [
-  c.cut, c.copy, c.paste, null, c.selectAll, null, c.ruby, c.kanbun, c.combine, null, c.frame, c.frameClear,
+  c.cut, c.copy, c.paste, null, c.selectAll, null, c.ruby, c.kanbun, c.combine, c.charSize, null, c.frame, c.frameClear,
 ]
 
 /** Ctrl との組み合わせ */

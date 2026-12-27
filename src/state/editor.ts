@@ -1,7 +1,7 @@
 import { setEdge, setRect, setWritingMode, type Edge, type Rect } from '../model/borders'
 import { combine, combinedAt, separate } from '../model/combine'
 import {
-  backspace, deleteForward, deleteRange, enter, insertCells, mapRange, order, setSpan, type EditResult,
+  backspace, deleteForward, deleteRange, enter, insertCells, mapRange, order, setCharSize, setSize, setSpan, type EditResult,
 } from '../model/edit'
 import { getLayout, posToVisual, visualToPos } from '../model/layout'
 import {
@@ -45,6 +45,7 @@ export type Action =
   | { type: 'annotate'; at: Pos; values: Annotation[]; tag?: string }
   | { type: 'strokeStart' | 'strokeEnd' }
   | { type: 'span'; on: boolean }
+  | { type: 'size' | 'charSize'; sizePt: number | null }
   | { type: 'edge'; frame: number; edge: Edge; style: LineStyle | null }
   | { type: 'rect'; frame: number; rect: Rect; style: LineStyle | null; inner: boolean }
   | { type: 'ui'; patch: Partial<Pick<EditorState, 'mode' | 'overwrite' | 'tool' | 'lineStyle'>> }
@@ -233,6 +234,16 @@ export function reducer(s: EditorState, a: Action): EditorState {
     case 'span': {
       const [a0, b0] = selectionOf(s) ?? [s.caret, s.caret]
       return commit(s, { doc: setSpan(s.doc, a0, b0, a.on), pos: s.caret }, null, s.anchor)
+    }
+    case 'size': {
+      const [a0, b0] = selectionOf(s) ?? [s.caret, s.caret]
+      // 選択を残すと、続けて押した Enter や文字で本文が置き換わって消える
+      const pos = b0.o === 0 && b0.p > a0.p ? { p: b0.p - 1, o: s.doc.paragraphs[b0.p - 1].cells.length } : b0
+      return commit(s, { doc: setSize(s.doc, a0, b0, a.sizePt), pos })
+    }
+    case 'charSize': {
+      const sel = selectionOf(s)
+      return sel ? commit(s, { doc: setCharSize(s.doc, sel[0], sel[1], a.sizePt), pos: sel[1] }) : s
     }
     case 'edge': {
       const doc = setEdge(s.doc, a.frame, a.edge, a.style)

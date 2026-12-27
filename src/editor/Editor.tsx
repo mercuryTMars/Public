@@ -4,10 +4,10 @@ import {
 } from 'react'
 import { flushSync } from 'react-dom'
 import { textToCells } from '../model/edit'
-import { frameToPos, getLayout, lineEndUnit, posToVisual } from '../model/layout'
+import { caretBlock, frameToPos, getLayout, lineEndUnit, posToVisual } from '../model/layout'
 import { comparePos, type JDoc, type Pos } from '../model/types'
 import { applyInsert, selectionOf, type Action, type EditorState } from '../state/editor'
-import { frameGeometry, geometry } from './geometry'
+import { frameGeometry, geometry, ptToPx } from './geometry'
 import { Page, type Highlight } from './Page'
 import { useBorderDrag } from './useBorderDrag'
 
@@ -21,9 +21,9 @@ function highlightsFor(doc: JDoc, a: Pos, b: Pos, kind: Highlight['kind']) {
   const to = posToVisual(doc, b)
   for (let i = from.line; i <= to.line; i++) {
     // 空行を含む選択が見えるよう、改行の分として半マス足す
-    const end = i === to.line ? to.unit : Math.max(lineEndUnit(doc, lines[i]), 1)
-    const { frame, local } = lines[i]
-    const h = { frame, line: local, from: i === from.line ? from.unit : 0, to: end, kind }
+    const end = i === to.line ? to.unit : Math.max(lineEndUnit(doc, lines[i]), lines[i].mag)
+    const { frame, local, rows } = lines[i]
+    const h = { frame, line: local, rows, from: i === from.line ? from.unit : 0, to: end, kind }
     if (h.to <= h.from) continue
     const { page } = frames[frame]
     out.set(page, [...(out.get(page) ?? []), h])
@@ -93,7 +93,7 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
 
   const { lines, frames, pageCount } = getLayout(view.doc)
   const vis = posToVisual(view.doc, view.caret)
-  const { frame: caretFrame, local: caretLine } = lines[vis.line]
+  const { frame: caretFrame, local: caretLine, rows, p: caretPar } = lines[vis.line]
   const { page: caretPage, chars } = frames[caretFrame]
   const fg = frameGeometry(g, frames[caretFrame])
   const caretSlot = Math.min(vis.unit >> 1, chars - 1)
@@ -195,11 +195,18 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
     if (text) dispatch({ type: 'insert', parts: textToCells(text) })
   }
 
-  const caretLeft = g.vertical ? (fg.cols - 1 - caretLine) * g.cw : (vis.unit / 2) * g.pitch
-  const caretTop = g.vertical ? (vis.unit >> 1) * g.pitch : caretLine * g.ch
-  const inset = Math.max(0, (g.leading - g.fontPx * 1.3) / 2)
-  const len = g.leading - inset * 2
-  const midSlot = g.vertical && vis.unit % 2 === 1
+  // 大きい文字の行では、その行のマスの寸法に合わせる
+  const block = caretBlock(lines[vis.line], view.caret.o)
+  const pitch = g.pitch * block.mag
+  const leading = g.leading * rows
+  const par = view.doc.paragraphs[caretPar]
+  const nextCell = view.caret.o < lines[vis.line].end ? par.cells[view.caret.o] : undefined
+  const fontPx = ptToPx(nextCell?.sizePt ?? par.sizePt ?? settings.fontSizePt)
+  const caretLeft = g.vertical ? (fg.cols - caretLine - rows) * g.cw : (vis.unit / 2) * g.pitch
+  const caretTop = g.vertical ? block.slot * g.pitch : caretLine * g.ch
+  const inset = Math.max(0, (leading - fontPx * 1.3) / 2)
+  const len = leading - inset * 2
+  const midSlot = g.vertical && block.mid
 
   // 候補ウィンドウは入力欄の文字のすぐ下に出る。変換中の文字に重ならないよう、
   // 横書きでは行の下端に合わせ、縦書きでは行の横に離して置く。
@@ -207,13 +214,16 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
   const start = view.from ? posToVisual(view.doc, view.from) : vis
   const startLine = lines[start.line]
   const startsHere = startLine.frame === caretFrame
+  const startBlock = caretBlock(startLine, (view.from ?? view.caret).o)
+  // 行間の余白を除いた、文字の右端までの空き
+  const side = Math.max(0, (g.leading * startLine.rows - ptToPx(par.sizePt ?? settings.fontSizePt)) / 2 - 4)
   const inputPos = {
     frame: caretFrame,
     left: g.vertical ? caretLeft : start.line === vis.line ? (start.unit / 2) * g.pitch : 0,
-    bottom: g.vertical ? (startsHere ? (start.unit >> 1) + 1 : 1) * g.pitch : caretTop + g.leading,
+    bottom: g.vertical ? (startsHere ? startBlock.slot + startBlock.mag : 1) * g.pitch : caretTop + leading,
     // 行をまたぐ変換では、始まりの行の右側まで避ける
     column: g.vertical
-      ? { left: caretLeft, right: (startsHere ? (fg.cols - startLine.local) * g.cw : fg.areaW) }
+      ? { left: caretLeft + side, right: (startsHere ? (fg.cols - startLine.local) * g.cw - side : fg.areaW) }
       : null,
   }
 
@@ -225,7 +235,7 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
         style={{
           scrollMargin: 60,
           ...(!g.vertical ? { left: caretLeft - 1, top: caretTop + inset, width: 2, height: len }
-            : midSlot ? { left: caretLeft + g.cw / 2 - 1, top: caretTop, width: 2, height: g.pitch }
+            : midSlot ? { left: caretLeft + leading / 2 - 1, top: caretTop, width: 2, height: pitch }
               : { left: caretLeft + inset, top: caretTop - 1, width: len, height: 2 }),
         }} />
     ) })
@@ -251,7 +261,7 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
         ))}
       </div>
       {/* 縦書きでは文字を最小にして、文節を移っても候補ウィンドウが横へ動かないようにする */}
-      <InputBox inputRef={input} pos={inputPos} fontPx={g.vertical ? 1 : g.fontPx * zoom} readOnly={s.mode === 'border'}
+      <InputBox inputRef={input} pos={inputPos} fontPx={g.vertical ? 1 : fontPx * zoom} readOnly={s.mode === 'border'}
         onFocusChange={setFocused} take={take} setComposing={setComposing} />
     </div>
   )
@@ -269,10 +279,12 @@ interface InputProps {
 
 /** 本文と候補ウィンドウの間隔（px） */
 const GAP = 6
-/** 候補ウィンドウのために見込む大きさ（px）。実際の寸法はブラウザから取得できない */
-const CANDIDATES_WIDTH = 320
+/** 候補ウィンドウのために見込む幅（px）。実際の寸法はブラウザから取得できない。大きすぎると行の左に出たときに文字から遠くなる */
+const CANDIDATES_WIDTH = 240
 /** 縦書きで行と入力欄の間に空ける幅（px）。候補ウィンドウは番号欄の分だけ入力欄より左へはみ出す */
 const SIDE_GAP = 56
+/** 行の左に置くときに空ける幅（px）。こちら側へは番号欄がはみ出さない */
+const LEFT_GAP = 8
 
 /** 全文字入力を受ける透明な入力欄。ページが作り直されてもフォーカスを失わないよう用紙の外に1つだけ置く */
 function InputBox({ inputRef, pos, fontPx, readOnly, onFocusChange, take, setComposing }: InputProps) {
@@ -288,7 +300,7 @@ function InputBox({ inputRef, pos, fontPx, readOnly, onFocusChange, take, setCom
       // 縦書きでは行の右（右が狭ければ左）に置く。候補ウィンドウが上下どちらに出ても文字に重ならない
       if (pos.column) {
         const right = r.left + pos.column.right * k + SIDE_GAP
-        left = innerWidth - right >= CANDIDATES_WIDTH ? right : r.left + pos.column.left * k - SIDE_GAP - CANDIDATES_WIDTH
+        left = innerWidth - right >= CANDIDATES_WIDTH ? right : r.left + pos.column.left * k - LEFT_GAP - CANDIDATES_WIDTH
       }
       el.style.left = `${Math.max(0, Math.min(innerWidth - 40, left))}px`
       el.style.top = `${Math.max(0, Math.min(innerHeight - 40, bottom - fontPx))}px`

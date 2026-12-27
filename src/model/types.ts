@@ -11,6 +11,8 @@ export interface Cell {
   borders: Borders
   /** 熟語にまとめて付けたルビの何文字目か（at）と文字数（of）。ルビの文字列は先頭（at: 0）のマスが持つ */
   group?: { at: number; of: number }
+  /** この文字の大きさ（pt）。無ければ段落の大きさ */
+  sizePt?: number
 }
 
 /** 段落。Enter で区切られる単位。行への分割は layout.ts が計算する */
@@ -18,6 +20,8 @@ export interface Paragraph {
   cells: Cell[]
   /** 段抜き。二段組のとき、ページの先頭で両方の段を通して組む（題名や氏名の行）。1段組では働かない */
   span?: true
+  /** この段落の文字の大きさ（pt）。無ければ文書の文字サイズ */
+  sizePt?: number
 }
 
 export type WritingMode = 'horizontal' | 'vertical'
@@ -43,7 +47,7 @@ export interface DocSettings {
 
 export interface JDoc {
   format: 'jdoc'
-  version: 4
+  version: 5
   settings: DocSettings
   paragraphs: Paragraph[]
 }
@@ -96,7 +100,7 @@ export const B4_PRINT_SETTINGS = {
 
 export const newDoc = (settings: DocSettings = DEFAULT_SETTINGS): JDoc => ({
   format: 'jdoc',
-  version: 4,
+  version: 5,
   settings,
   paragraphs: [{ cells: [] }],
 })

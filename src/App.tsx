@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { buildCommands, buildContextMenu, buildMenus, shortcutMap, type DialogName, type PaletteTab } from './commands/commands'
 import { Editor, type EditorHandle } from './editor/Editor'
-import { paperMm } from './editor/geometry'
+import { paperMm } from './model/scale'
 import { claimBackup, clearBackup, listBackups, writeBackup } from './io/backup'
 import { loadFontFor } from './io/bundledFonts'
 import { openFile, saveFile } from './io/files'
@@ -213,9 +213,11 @@ export function App() {
     if (frame !== lines[b.line].frame) return notify('複数の段やページにまたがる範囲には、一度に罫線を引けません。')
     // 選択の始点と終点を対角とする長方形
     const s1 = a.unit >> 1
-    const s2 = Math.max(0, Math.ceil(b.unit / 2) - 1)
+    const lastLine = lines[b.line]
+    const last = Math.min(sel[1].o, lastLine.end) - 1
+    const s2 = last >= lastLine.start ? lastLine.slots[last] + lastLine.mags[last] - 1 : 0
     const p = slotToGrid(s.doc, frame, local, s1)
-    const q = slotToGrid(s.doc, frame, lines[b.line].local, s2)
+    const q = slotToGrid(s.doc, frame, lines[b.line].local + lines[b.line].rows - 1, s2)
     const { cols, rows } = gridSize(s.doc, frame)
     const rect = {
       x0: Math.min(p.x, q.x), y0: Math.min(p.y, q.y),
@@ -257,8 +259,9 @@ export function App() {
       return
     }
     if (dialog) return
-    // ダイアログを閉じた Enter を押し続けても、本文に改行を入れない
-    if (e.key !== 'Enter' || !e.repeat) closedByEnter.current = false
+    // ダイアログやパレットの欄を閉じた Enter を押し続けても、本文に改行を入れない
+    if (e.key === 'Enter' && !inBody) closedByEnter.current = true
+    else if (e.key !== 'Enter' || !e.repeat) closedByEnter.current = false
     else if (closedByEnter.current) { e.preventDefault(); return }
     if (e.altKey && !e.ctrlKey && !e.metaKey) {
       const i = MENU_KEYS.indexOf(e.code)

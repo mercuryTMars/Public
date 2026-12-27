@@ -1,17 +1,22 @@
 import { countChars } from '../model/edit'
-import { getLayout, posToVisual } from '../model/layout'
+import { caretBlock, getLayout, posToVisual } from '../model/layout'
 import type { EditorState } from '../state/editor'
 
 export function StatusBar({ s, message, toggleOverwrite }: { s: EditorState; message: string; toggleOverwrite: () => void }) {
   const v = posToVisual(s.doc, s.caret)
   const { lines, frames } = getLayout(s.doc)
-  const { frame, local } = lines[v.line]
+  const line = lines[v.line]
+  const { frame, local } = line
   const { page, tier, offset, chars } = frames[frame]
   const { linesPerPage, charsPerLine, columns, writingMode, kinsoku } = s.doc.settings
+  // 大きい文字も1文字と数える。半角2文字のマスは、これまでどおり1文字分
+  const at = caretBlock(line, s.caret.o)
+  const before = new Set(line.slots.slice(line.start, line.end).filter((n) => n < at.slot)).size
+  const nth = Math.max(1, at.slot + at.mag > chars && s.caret.o >= line.end ? before : before + 1)
   const box = 'border-l border-stone-400 px-3'
   return (
     <footer className="no-print flex items-center border-t border-stone-400 bg-stone-200 py-0.5 text-xs whitespace-nowrap select-none" data-status>
-      <span className="px-3">{page + 1}ページ　{columns === 2 && `${tier === 'full' ? '段抜き' : (writingMode === 'vertical' ? ['上段', '下段'] : ['左段', '右段'])[tier]}　`}{offset + local + 1}行目　{Math.min((v.unit >> 1) + 1, chars)}文字目</span>
+      <span className="px-3">{page + 1}ページ　{columns === 2 && `${tier === 'full' ? '段抜き' : (writingMode === 'vertical' ? ['上段', '下段'] : ['左段', '右段'])[tier]}　`}{offset + local + 1}行目　{nth}文字目</span>
       <span className={box}>総文字数 {countChars(s.doc).toLocaleString()}</span>
       <span className={`${box} ${s.mode === 'border' ? 'bg-amber-200 font-bold' : ''}`}>{s.mode === 'border' ? '罫線描画モード' : '文字入力モード'}</span>
       <button className={`${box} hover:bg-white`} title="Ctrl+I で切替" onMouseDown={(e) => e.preventDefault()} onClick={toggleOverwrite}>{s.overwrite ? '上書き' : '挿入'}</button>

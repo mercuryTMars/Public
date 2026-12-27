@@ -1,12 +1,13 @@
-import { useEffect, useState, type Dispatch } from 'react'
+import { useEffect, useRef, useState, type Dispatch } from 'react'
 import type { Command, Commands, PaletteTab } from '../commands/commands'
 import { fitWarning, geometry } from '../editor/geometry'
 import { LIMITS } from '../io/format'
 import { sliceRange } from '../model/edit'
 import { groupRange } from '../model/ruby'
+import { scaleOf } from '../model/scale'
 import type { LineStyle } from '../model/types'
 import { FontField } from './FontField'
-import { annotationTarget, type Action, type Annotation, type EditorState } from '../state/editor'
+import { annotationTarget, selectionOf, type Action, type Annotation, type EditorState } from '../state/editor'
 
 const TABS: [PaletteTab, string][] = [['border', '罫線'], ['kanbun', '漢文・ルビ'], ['style', '文書スタイル']]
 const KAERITEN = ['レ', '一', '二', '三', '上', '中', '下', '甲', '乙', '天', '地', '人']
@@ -25,6 +26,7 @@ interface Props {
   refocus: () => void
 }
 
+// 欄から本文へ戻る Enter は既定動作を止める。止めないと、移った先の本文に改行が入る
 const keepFocus = (e: React.MouseEvent) => e.preventDefault()
 
 /** 変換中は確定を待ってから値を伝える入力欄 */
@@ -39,15 +41,19 @@ function TextField({ label, value, onCommit, onEnter }: { label: string; value: 
         onChange={(e) => { setDraft(e.target.value); if (!(e.nativeEvent as InputEvent).isComposing) onCommit(e.target.value) }}
         onCompositionStart={() => setBusy(true)}
         onCompositionEnd={(e) => { setBusy(false); onCommit(e.currentTarget.value) }}
-        onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) onEnter() }} />
+        onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); onEnter() } }} />
     </label>
   )
 }
 
-export function NumberField({ label, value, range, step = 1, onCommit }: { label: string; value: number; range: readonly [number, number]; step?: number; onCommit: (v: number) => void }) {
+export function NumberField({ label, value, range, step = 1, onCommit, onEnter }: { label: string; value: number; range: readonly [number, number]; step?: number; onCommit: (v: number) => void; onEnter?: () => void }) {
   const [draft, setDraft] = useState(String(value))
+  // Enter で確定した後、欄を離れたときにもう一度確定しない
+  const done = useRef(false)
   useEffect(() => setDraft(String(value)), [value])
   const commit = () => {
+    if (done.current) return
+    done.current = true
     const n = Number(draft)
     const ok = draft.trim() !== '' && n >= range[0] && n <= range[1] && (step !== 1 || Number.isInteger(n))
     if (!ok) setDraft(String(value))
@@ -57,7 +63,7 @@ export function NumberField({ label, value, range, step = 1, onCommit }: { label
     <label className="block text-xs">
       {label}
       <input type="number" className="field mt-0.5" value={draft} min={range[0]} max={range[1]} step={step}
-        onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') commit() }} />
+        onFocus={() => { done.current = false }} onChange={(e) => { done.current = false; setDraft(e.target.value) }} onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); onEnter?.() } }} />
     </label>
   )
 }
@@ -158,14 +164,39 @@ function KanbunPanel({ s, dispatch, c, refocus }: Props) {
   )
 }
 
-function StylePanel({ s, dispatch, c }: Props) {
+function StylePanel({ s, dispatch, c, refocus }: Props) {
   const { settings } = s.doc
+  const sel = selectionOf(s)
+  const par = s.doc.paragraphs[(sel ?? [s.caret])[0].p]
+  const lineSize = par.sizePt ?? settings.fontSizePt
+  const picked = sel ? sliceRange(s.doc, sel[0], sel[1]).flat() : []
+  const charSize = picked[0]?.sizePt ?? lineSize
+  const uses = (sizePt: number) => {
+    const { mag, rows } = scaleOf(settings, sizePt, settings.charsPerLine * (settings.columns === 2 && par.span ? 2 : 1))
+    return `1文字で${mag}マス・${rows}行分を使います。`
+  }
   const warning = fitWarning(settings)
   const per = settings.columns === 2 ? '（1段）' : ''
   return (
     <div className="space-y-3">
       <FontField value={settings.fontFamily} onChange={(fontFamily) => dispatch({ type: 'settings', patch: { fontFamily } })} />
-      <NumberField label="文字サイズ（pt）" value={settings.fontSizePt} range={LIMITS.fontSizePt} step={0.5} onCommit={(fontSizePt) => dispatch({ type: 'settings', patch: { fontSizePt } })} />
+      <NumberField label="本文の文字サイズ（pt）" value={settings.fontSizePt} range={LIMITS.fontSizePt} step={0.5} onCommit={(fontSizePt) => dispatch({ type: 'settings', patch: { fontSizePt } })} />
+      <fieldset className="space-y-1">
+        <legend className="mb-1 text-xs font-bold">選択した文字だけ</legend>
+        {picked.length ? (
+          <>
+            <NumberField key={`${sel![0].p}:${sel![0].o}-${sel![1].p}:${sel![1].o}`} label={`文字の大きさ（pt）：${picked.length}文字`} value={charSize} range={LIMITS.fontSizePt} step={0.5} onCommit={(sizePt) => dispatch({ type: 'charSize', sizePt })} onEnter={refocus} />
+            <p className="text-xs text-stone-600">{uses(charSize)}</p>
+            <CommandButton it={c.charSizeReset} />
+          </>
+        ) : <p className="text-xs text-stone-600">文字を選択すると、その文字だけの大きさを変えられます。</p>}
+      </fieldset>
+      <fieldset className="space-y-1">
+        <legend className="mb-1 text-xs font-bold">カーソルのある行・選択した行</legend>
+        <NumberField label="行の文字サイズ（pt）" value={lineSize} range={LIMITS.fontSizePt} step={0.5} onCommit={(sizePt) => dispatch({ type: 'size', sizePt })} onEnter={refocus} />
+        <p className="text-xs text-stone-600" data-scale>{uses(lineSize)}</p>
+        <CommandButton it={c.lineSizeReset} />
+      </fieldset>
       <div className="grid grid-cols-2 gap-2">
         <NumberField label={`1行の文字数${per}`} value={settings.charsPerLine} range={LIMITS.charsPerLine} onCommit={(charsPerLine) => dispatch({ type: 'settings', patch: { charsPerLine } })} />
         <NumberField label={settings.columns === 2 ? '行数（1段）' : '1ページの行数'} value={settings.linesPerPage} range={LIMITS.linesPerPage} onCommit={(linesPerPage) => dispatch({ type: 'settings', patch: { linesPerPage } })} />

@@ -1,11 +1,11 @@
 import { memo, useMemo, type ReactNode } from 'react'
 import { collectEdges, mergeEdges } from '../model/borders'
-import { getLayout } from '../model/layout'
+import { getLayout, usedSlots, type VisualLine } from '../model/layout'
 import type { JDoc, LineStyle } from '../model/types'
-import { fontStack, frameGeometry, unitRect, type FrameGeometry, type Geometry } from './geometry'
+import { fontStack, frameGeometry, ptToPx, unitRect, type FrameGeometry, type Geometry } from './geometry'
 import { LineView } from './Line'
 
-export interface Highlight { frame: number; line: number; from: number; to: number; kind: 'selection' | 'composing' }
+export interface Highlight { frame: number; line: number; rows: number; from: number; to: number; kind: 'selection' | 'composing' }
 
 function BorderLayer({ doc, frame, g }: { doc: JDoc; frame: number; g: FrameGeometry }) {
   const groups = useMemo(() => {
@@ -45,6 +45,22 @@ const GridLayer = memo(function GridLayer({ g }: { g: FrameGeometry }) {
     </svg>
   )
 })
+
+/** 大きい文字の行では、文字の真ん中を通る線を隠し、大きいマスの線を引き直す */
+function BigGrid({ g, line }: { g: FrameGeometry; line: VisualLine }) {
+  const total = g.vertical ? g.rows : g.cols
+  const at = new Set(line.slots.slice(line.start, line.end))
+  let end = usedSlots(line)
+  for (; end + line.mag <= total; end += line.mag) at.add(end)
+  const r = unitRect(g, line.local, 0, end * 2, line.rows)
+  let d = `M0 0H${r.width}V${r.height}H0Z`
+  for (const slot of at) d += g.vertical ? `M0 ${slot * g.pitch}H${r.width}` : `M${slot * g.pitch} 0V${r.height}`
+  return (
+    <svg className="no-print pointer-events-none absolute overflow-visible" style={{ left: r.left, top: r.top }} width={r.width} height={r.height} data-big-grid>
+      <path d={d} stroke="#9fc5d6" strokeWidth={0.5} fill="#fff" />
+    </svg>
+  )
+}
 
 /** 目盛りのひと続き。at は本文領域の端からの位置（px）。二段組の文字数は段ごとに1から数える */
 interface Segment { at: number; count: number }
@@ -119,20 +135,23 @@ export const Page = memo(function Page({ doc, page, g, active, showGrid, highlig
       )}
       {own.map(({ f, i: index }) => {
         const fg = frameGeometry(g, f)
+        const inFrame = lines.slice(f.first, f.first + f.n)
         return (
           <div key={index} data-area={index} data-tier={f.tier} className={`absolute text-black ${g.vertical ? 'tate' : ''}`}
             style={{ left: fg.left, top: fg.top, width: fg.areaW, height: fg.areaH, fontFamily: fontStack(fontFamily), fontSize: g.fontPx, lineHeight: 1 }}>
             {active && showGrid && <GridLayer g={fg} />}
+            {active && showGrid && inFrame.map((l, i) => (l.mag > 1 || l.rows > 1 || l.mags.some((m) => m > 1)) && <BigGrid key={`g${i}`} g={fg} line={l} />)}
             {highlights.filter((h) => h.frame === index).map((h, i) => {
-              const r = unitRect(fg, h.line, h.from, h.to)
+              const r = unitRect(fg, h.line, h.from, h.to, h.rows)
               return h.kind === 'selection'
                 ? <div key={i} className="no-print absolute bg-sky-400/35" style={r} data-selection />
                 : <div key={i} className="no-print absolute bg-amber-200/50" data-composing
                     style={{ ...r, [g.vertical ? 'borderRight' : 'borderBottom']: '1.5px dotted #b45309' }} />
             })}
-            {active && lines.slice(f.first, f.first + f.count).map((l, i) => (
-              <LineView key={i} cells={doc.paragraphs[l.p].cells} start={l.start} end={l.end} cols={l.cols} vertical={g.vertical}
-                offset={g.vertical ? (f.capacity - 1 - i) * g.cw : i * g.ch} pitch={g.pitch} leading={g.leading} fontPx={g.fontPx} />
+            {active && inFrame.map((l, i) => (
+              <LineView key={i} cells={doc.paragraphs[l.p].cells} start={l.start} end={l.end} cols={l.cols} mags={l.mags} slots={l.slots} vertical={g.vertical}
+                offset={g.vertical ? (f.capacity - l.local - l.rows) * g.cw : l.local * g.ch} pitch={g.pitch} leading={g.leading * l.rows}
+                fontPx={ptToPx(doc.paragraphs[l.p].sizePt ?? doc.settings.fontSizePt)} />
             ))}
             {active && <BorderLayer doc={doc} frame={index} g={fg} />}
             {overlay?.filter((o) => o.frame === index).map((o) => o.node)}

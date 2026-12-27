@@ -2,23 +2,29 @@ import { memo, useLayoutEffect, useRef, type CSSProperties } from 'react'
 import { groupRange, groupRubyAt, type GroupRuby } from '../model/ruby'
 import { isCombined, isHalf } from '../model/text'
 import type { Cell } from '../model/types'
+import { ptToPx } from './geometry'
 
 interface Props {
   cells: Cell[]
   start: number
   end: number
   cols: number[]
+  /** 文字ごとの、使うマスの数とマスの先頭の桁 */
+  mags: number[]
+  slots: number[]
   vertical: boolean
   /** 行の位置（縦書き: left、横書き: top） */
   offset: number
   pitch: number
+  /** この行の行送り。大きい文字の行では2行分以上になる */
   leading: number
+  /** 段落の文字の大きさ */
   fontPx: number
 }
 
 /** ルビ・送り仮名・返り点。マスに対する絶対配置で、本文の位置に影響しない */
-function Notes({ cell, group, inGroup, tailNote, vertical, pitch, leading, fontPx }: {
-  cell: Cell; group: GroupRuby | null; inGroup: boolean; tailNote: boolean
+function Notes({ cell, group, groupLength, inGroup, tailNote, vertical, pitch, leading, fontPx }: {
+  cell: Cell; group: GroupRuby | null; groupLength: number; inGroup: boolean; tailNote: boolean
 } & Pick<Props, 'vertical' | 'pitch' | 'leading' | 'fontPx'>) {
   // 行間に収まる大きさにするが、読めなくなるほどは縮めない（狭い行間では隣の行の余白にはみ出す）
   const base = Math.max(fontPx * 0.42, Math.min(fontPx * 0.5, (leading - fontPx) / 2))
@@ -40,7 +46,7 @@ function Notes({ cell, group, inGroup, tailNote, vertical, pitch, leading, fontP
   const edge = (leading + fontPx) / 2
   // 熟語のルビは、対象の文字全体に均等に広げる。最後の文字に送り仮名があれば、その分だけ手前に収める
   const groupNode = group?.text ? (() => {
-    const span = (group.end - group.start) * pitch - (vertical && tailNote ? pitch * 0.4 : 0)
+    const span = groupLength - (vertical && tailNote ? pitch * 0.4 : 0)
     const n = [...group.text].length
     const size = Math.max(base * 0.55, Math.min(base, span / n))
     const space = Math.max(0, Math.min(size, span / n - size))
@@ -92,7 +98,7 @@ function Combined({ text }: { text: string }) {
 }
 
 export const LineView = memo(function LineView(props: Props) {
-  const { cells, start, end, cols, vertical, offset, pitch, leading, fontPx } = props
+  const { cells, start, end, cols, mags, slots, vertical, offset, leading } = props
   const out = []
   for (let i = start; i < end; i++) {
     const cell = cells[i]
@@ -102,27 +108,30 @@ export const LineView = memo(function LineView(props: Props) {
     const notes = cell.ruby || cell.okurigana || cell.kaeriten || group
     if ((char === '' || char === ' ' || char === '　') && !notes) continue
     const half = isHalf(char)
-    const slot = cols[i] >> 1
-    const odd = cols[i] % 2 === 1
+    const slot = slots[i]
+    const pitch = props.pitch * mags[i]
+    const fontPx = cell.sizePt === undefined ? props.fontPx : ptToPx(cell.sizePt)
+    const odd = cols[i] !== slot * 2
     let style: CSSProperties
     if (vertical) {
       // 半角2文字は1マスの中に横に並べる（縦中横）。1文字だけなら中央に置く
-      const pair = half && (odd || (i + 1 < end && cols[i + 1] === cols[i] + 1))
-      style = { top: slot * pitch, height: pitch, left: pair ? leading / 2 - (odd ? 0 : fontPx / 2) : 0, width: pair ? fontPx / 2 : leading }
+      const pair = half && (odd || (i + 1 < end && slots[i + 1] === slot))
+      style = { top: slot * props.pitch, height: pitch, left: pair ? leading / 2 - (odd ? 0 : fontPx / 2) : 0, width: pair ? fontPx / 2 : leading }
     } else {
-      style = { left: (cols[i] / 2) * pitch, width: half ? pitch / 2 : pitch, top: 0, height: leading }
+      style = { left: (cols[i] / 2) * props.pitch, width: half ? pitch / 2 : pitch, top: 0, height: leading }
     }
+    if (cell.sizePt !== undefined) style.fontSize = fontPx
     out.push(
       <span key={i} className={half ? 'cell cell-half' : 'cell'} style={style}>
         {isCombined(char) ? <Combined text={char} /> : char}
-        {notes && <Notes cell={cell} group={group} inGroup={inGroup} tailNote={!!group && !!cells[group.end - 1].okurigana} vertical={vertical} pitch={pitch} leading={leading} fontPx={fontPx} />}
+        {notes && <Notes cell={cell} group={group} groupLength={group ? (slots[group.end - 1] + mags[group.end - 1] - slot) * props.pitch : 0} inGroup={inGroup} tailNote={!!group && !!cells[group.end - 1].okurigana} vertical={vertical} pitch={pitch} leading={leading} fontPx={fontPx} />}
       </span>,
     )
   }
   return (
     <div
       className="absolute"
-      style={vertical ? { left: offset, top: 0, width: leading, height: '100%' } : { top: offset, left: 0, height: leading, width: '100%' }}
+      style={vertical ? { left: offset, top: 0, width: leading, height: '100%', fontSize: props.fontPx } : { top: offset, left: 0, height: leading, width: '100%', fontSize: props.fontPx }}
     >
       {out}
     </div>

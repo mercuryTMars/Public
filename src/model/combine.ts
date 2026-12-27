@@ -1,4 +1,4 @@
-import { mergeBorders, order, replaceParagraph, type EditResult } from './edit'
+import { mergeBorders, order, replaceParagraph, resized, type EditResult } from './edit'
 import { isCombined } from './text'
 import { makeCell, type JDoc, type Pos } from './types'
 
@@ -31,7 +31,7 @@ export function combine(doc: JDoc, a: Pos, b: Pos): EditResult | null {
 export function separate(doc: JDoc, at: Pos): EditResult {
   const { cells } = doc.paragraphs[at.p]
   const [head, ...rest] = [...cells[at.o].char]
-  const parts = [{ ...cells[at.o], char: head }, ...rest.map(makeCell)]
+  const parts = [{ ...cells[at.o], char: head }, ...rest.map((c) => resized(makeCell(c), cells[at.o].sizePt))]
   return {
     doc: replaceParagraph(doc, at.p, { cells: [...cells.slice(0, at.o), ...parts, ...cells.slice(at.o + 1)] }),
     pos: { p: at.p, o: at.o + parts.length },

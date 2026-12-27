@@ -2,12 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { deserialize, serialize } from '../io/format'
 import { annotationTarget, initialState, reducer } from '../state/editor'
 import { collectEdges, mergeEdges, setEdge, setRect, setWritingMode } from './borders'
-import { backspace, cellsToText, countChars, deleteForward, deleteRange, enter, insertText, mapRange, setSpan, textToCells } from './edit'
+import { backspace, cellsToText, countChars, deleteForward, deleteRange, enter, insertText, mapRange, setCharSize, setSize, setSpan, textToCells } from './edit'
 import { frameToPos, getLayout, posToVisual, visualToPos } from './layout'
 import { combine, combinedAt, separate } from './combine'
 import { groupRange, groupRubyAt } from './ruby'
+import { scaleOf } from './scale'
 import { splitChars } from './text'
-import { DEFAULT_SETTINGS, KANBUN_SETTINGS, newDoc, type JDoc } from './types'
+import { B4_PRINT_SETTINGS, DEFAULT_SETTINGS, KANBUN_SETTINGS, newDoc, type JDoc } from './types'
 
 const make = (text: string, over: Partial<JDoc['settings']> = {}) =>
   insertText(newDoc({ ...DEFAULT_SETTINGS, charsPerLine: 5, linesPerPage: 5, ...over }), { p: 0, o: 0 }, text, false).doc
@@ -152,7 +153,7 @@ describe('保存形式', () => {
   })
   it('不正なファイルを拒否する', () => {
     const base = JSON.parse(serialize(make('あ')))
-    for (const bad of ['x', '{}', { ...base, version: 5 }, { ...base, paragraphs: [] },
+    for (const bad of ['x', '{}', { ...base, version: 6 }, { ...base, paragraphs: [] },
       { ...base, paragraphs: [{ cells: ['あい'] }] }, { ...base, paragraphs: [{ cells: [{ char: 'あ', borders: { top: 'x' } }] }] },
       { ...base, settings: { ...base.settings, charsPerLine: 0 } }])
       expect(() => deserialize(typeof bad === 'string' ? bad : JSON.stringify(bad))).toThrow()
@@ -234,7 +235,7 @@ describe('二段組', () => {
   it('版1の文書は1段組として開く', () => {
     const { columns: _c, columnGapMm: _g, columnRule: _r, ...settings } = DEFAULT_SETTINGS
     const d = deserialize(JSON.stringify({ format: 'jdoc', version: 1, settings, paragraphs: [{ cells: ['あ'] }] }))
-    expect([d.version, d.settings.columns, getLayout(d).pageCount]).toEqual([4, 1, 1])
+    expect([d.version, d.settings.columns, getLayout(d).pageCount]).toEqual([5, 1, 1])
   })
 })
 
@@ -308,5 +309,141 @@ describe('訓点の対象', () => {
   it('改行だけの選択では対象なし', () => {
     expect(target([0, 2], [1, 0])).toBeNull()
     expect(target([0, 2], [2, 0])).toBeNull()
+  })
+})
+
+describe('行ごとの文字サイズ', () => {
+  const at = (p: number, o = 0) => ({ p, o })
+  const b4 = (text: string) => insertText(newDoc({ ...DEFAULT_SETTINGS, ...B4_PRINT_SETTINGS }), at(0), text, false).doc
+  /** A4横書き40字×30行（1マス10.6pt×22.4pt）の横書き */
+  const h = (text: string) => insertText(newDoc(), at(0), text, false).doc
+  const local = (d: JDoc) => getLayout(d).lines.map((l) => [l.frame, l.local, l.rows])
+
+  it('大きさに応じてマスと行を使い、指定が無ければ必ず1マス', () => {
+    const s = b4('').settings
+    expect([8, 10.5, 14, 18, 21, 24].map((sizePt) => Object.values(scaleOf(s, sizePt)))).toEqual([[1, 1], [1, 1], [2, 1], [2, 1], [2, 2], [3, 2]])
+    expect(scaleOf({ ...s, fontSizePt: 40 }, undefined)).toEqual({ mag: 1, rows: 1 })
+  })
+  it('1行に入る文字数が減り、次の行は使った行数だけ後ろへずれる', () => {
+    const d = setSize(b4('あ'.repeat(16) + '12い\nう'), at(0), at(0), 21)
+    expect(rows(d)).toEqual(['あ'.repeat(15), 'あ12い', 'う'])
+    expect(getLayout(d).lines[1].cols.slice(15, 19)).toEqual([0, 4, 6, 8])
+    expect(local(d)).toEqual([[0, 0, 2], [0, 2, 2], [0, 4, 1]])
+  })
+  it('段の残りに入りきらない行は次の段へ送り、位置が往復する', () => {
+    const d = setSize(b4('\n'.repeat(49) + '題\n本'), at(49), at(49), 21)
+    expect(local(d).slice(-2)).toEqual([[1, 0, 2], [1, 2, 1]])
+    const v = posToVisual(d, at(49, 1))
+    expect(visualToPos(d, v.line, v.unit)).toEqual(at(49, 1))
+    expect(frameToPos(d, 1, 1, 0)).toEqual(at(49, 0))
+    expect(frameToPos(d, 1, 2, 0)).toEqual(at(50, 0))
+  })
+  it('段抜きの行でも使える', () => {
+    const d = setSize(setSpan(b4('題名\n本文'), at(0), at(0), true), at(0), at(0), 24)
+    expect(getLayout(d).frames.map((f) => [f.tier, f.offset, f.capacity])).toEqual([['full', 0, 2], [0, 2, 48], [1, 2, 48]])
+    expect(setSpan(d, at(0), at(0), false).paragraphs[0].sizePt).toBe(24)
+  })
+  it('行末の Enter は標準に戻り、行の途中なら両方が引き継ぐ', () => {
+    const d = setSize(b4('題名'), at(0), at(0), 18)
+    expect(enter(d, at(0, 2), false).doc.paragraphs.map((p) => p.sizePt)).toEqual([18, undefined])
+    expect(enter(d, at(0, 1), false).doc.paragraphs.map((p) => p.sizePt)).toEqual([18, 18])
+    const below = enter(d, at(0, 0), false).doc
+    expect(insertText(d, at(0, 2), 'あ', false).doc.paragraphs[0].sizePt).toBe(18)
+    expect(below.paragraphs).toHaveLength(2)
+    // 題名の上の空行を消しても、題名の大きさが残る
+    const spaced = setSize(b4('\n題名'), at(1), at(1), 18)
+    expect(backspace(spaced, at(1), false).doc.paragraphs.map((p) => p.sizePt)).toEqual([18])
+  })
+  it('改行まで選んでも次の行へ広がらず、標準に戻せる', () => {
+    const d = setSize(b4('題\n本'), at(0), at(1), 18)
+    expect(d.paragraphs.map((p) => p.sizePt)).toEqual([18, undefined])
+    expect('sizePt' in setSize(d, at(0), at(0), null).paragraphs[0]).toBe(false)
+  })
+  it('罫線は大きい文字の外側だけに引き、縦横の切替で往復する', () => {
+    const d = setSize(h('大字\n本文'), at(0), at(0), 24)
+    expect(Object.values(scaleOf(d.settings, d.paragraphs[0].sizePt))).toEqual([3, 2])
+    expect(setEdge(d, 0, { dir: 'v', x: 1, y: 0 }, 'solid')).toBe(d)
+    expect(setEdge(d, 0, { dir: 'h', x: 0, y: 1 }, 'solid')).toBe(d)
+    const side = setEdge(d, 0, { dir: 'v', x: 3, y: 1 }, 'solid')
+    expect(edges(side)).toEqual(['v3,0', 'v3,1'])
+    const box = setRect(d, 0, { x0: 0, y0: 0, x1: 6, y1: 2 }, 'solid', false)
+    expect(edges(box)).toHaveLength(16)
+    expect(edges(setRect(box, 0, { x0: 0, y0: 0, x1: 6, y1: 2 }, null, true))).toEqual([])
+    expect(setWritingMode(setWritingMode(box, 'vertical'), 'horizontal')).toEqual(box)
+    // 境目の線の一部を小さい文字の側から引き直しても、残りが消えない
+    expect(edges(setEdge(box, 0, { dir: 'h', x: 1, y: 2 }, 'solid'))).toEqual(edges(box))
+  })
+  it('大きいマスが入らない行の端や、次の段へ続く行の後ろでも止まらない', () => {
+    const d = setSize(h('大'), at(0), at(0), 24)
+    expect(setEdge(d, 0, { dir: 'v', x: 40, y: 0 }, 'solid')).toBe(d)
+    const long = setSize(h('\n'.repeat(27) + '大'.repeat(20)), at(27), at(27), 24)
+    expect(local(long).slice(-2)).toEqual([[0, 27, 2], [1, 0, 2]])
+    expect(setEdge(long, 0, { dir: 'v', x: 5, y: 29 }, 'solid')).toBe(long)
+  })
+  it('保存で往復し、不正な大きさは拒否する', () => {
+    const d = setSize(b4('題\n本'), at(0), at(0), 18)
+    expect(deserialize(serialize(d))).toEqual(d)
+    expect(() => deserialize(JSON.stringify({ ...newDoc(), paragraphs: [{ cells: [], sizePt: 500 }] }))).toThrow()
+  })
+})
+
+describe('文字ごとの大きさ', () => {
+  const at = (o: number, p = 0) => ({ p, o })
+  const b4 = (text: string) => insertText(newDoc({ ...DEFAULT_SETTINGS, ...B4_PRINT_SETTINGS }), at(0), text, false).doc
+  const line = (d: JDoc, i = 0) => getLayout(d).lines[i]
+  const sizes = (d: JDoc) => d.paragraphs[0].cells.map((c) => c.sizePt)
+
+  it('選んだ文字だけが複数のマスを使い、半角は同じ大きさの2文字で1つのマスに入る', () => {
+    const d = setCharSize(b4('あい12うえ'), at(1), at(4), 21)
+    expect(sizes(d)).toEqual([undefined, 21, 21, 21, undefined, undefined])
+    expect(line(d)).toMatchObject({ cols: [0, 2, 6, 8, 10, 12], slots: [0, 1, 3, 3, 5, 6], mags: [1, 2, 2, 2, 1, 1], rows: 2 })
+    const mixed = setCharSize(b4('12あ'), at(1), at(2), 24)
+    expect(line(mixed)).toMatchObject({ cols: [0, 2, 8], slots: [0, 1, 4], mags: [1, 3, 1] })
+    for (let o = 0; o < 6; o++) { const v = posToVisual(d, at(o)); expect(visualToPos(d, v.line, v.unit)).toEqual(at(o)) }
+  })
+  it('大きい文字のある行だけが2行分になり、入りきらない文字は次の行へ送る', () => {
+    const d = setCharSize(b4('あ'.repeat(29) + '大' + 'い'.repeat(5)), at(29), at(30), 21)
+    expect(getLayout(d).lines.map((l) => [l.end - l.start, l.rows, l.local])).toEqual([[29, 1, 0], [6, 2, 1]])
+  })
+  it('挟まれた位置に打つと同じ大きさ、端に打つと行の大きさになる', () => {
+    const d = setCharSize(b4('あ大字い'), at(1), at(3), 21)
+    expect(sizes(insertText(d, at(2), 'ん', false).doc)).toEqual([undefined, 21, 21, 21, undefined])
+    expect(sizes(insertText(d, at(3), 'ん', false).doc)).toEqual([undefined, 21, 21, undefined, undefined])
+    expect(sizes(insertText(d, at(1), 'ん', false).doc)).toEqual([undefined, undefined, 21, 21, undefined])
+  })
+  it('上書きと削除（上書き）では、大きさを保って後ろの位置を動かさない', () => {
+    const d = setCharSize(b4('あ大12い'), at(1), at(4), 21)
+    const last = (x: JDoc) => line(x).cols[x.paragraphs[0].cells.length - 1]
+    for (const [o, t] of [[1, '小'], [1, '9'], [2, '9'], [2, '全'], [0, 'かき'], [3, '9']] as const) {
+      const r = insertText(d, at(o), t, true).doc
+      expect([o, t, last(r), r.paragraphs[0].cells.at(-1)?.char]).toEqual([o, t, last(d), 'い'])
+    }
+    expect(last(deleteRange(d, at(1), at(4), true).doc)).toBe(last(d))
+  })
+  it('行の大きさより優先し、戻すと指定が消える', () => {
+    const d = setCharSize(setSize(b4('題名'), at(0), at(0), 21), at(1), at(2), 10.5)
+    expect(line(d)).toMatchObject({ mags: [2, 1], rows: 2 })
+    const back = setCharSize(d, at(0), at(2), null)
+    expect(back.paragraphs[0].cells.some((c) => 'sizePt' in c)).toBe(false)
+    expect(setCharSize(back, at(0), at(2), 21)).toBe(back)
+  })
+  it('罫線は文字ごとの大きさに合わせ、行の余りにも引ける', () => {
+    const d = setCharSize(insertText(newDoc(), at(0), 'あ大い', false).doc, at(1), at(2), 24)
+    expect(setEdge(d, 0, { dir: 'v', x: 2, y: 0 }, 'solid')).toBe(d)
+    const box = setRect(d, 0, { x0: 0, y0: 0, x1: 8, y1: 2 }, 'solid', false)
+    expect(edges(box)).toHaveLength(20)
+    expect(box.paragraphs[0].cells).toHaveLength(6)
+    expect(edges(setRect(box, 0, { x0: 0, y0: 0, x1: 8, y1: 2 }, null, true))).toEqual([])
+  })
+  it('保存で往復し、縦中横を解除しても大きさが残る', () => {
+    const d = setCharSize(b4('あ12い'), at(1), at(3), 18)
+    expect(deserialize(serialize(d))).toEqual(d)
+    expect(separate(combine(d, at(1), at(3))!.doc, at(1)).doc).toEqual(d)
+  })
+  it('大きさを変えた後は選択を解き、続けて Enter を押しても文字が消えない', () => {
+    let s = initialState(b4('あ大い'))
+    s = reducer({ ...s, anchor: at(1), caret: at(2) }, { type: 'charSize', sizePt: 21 })
+    expect([s.anchor, s.caret]).toEqual([null, at(2)])
+    expect(text(reducer(s, { type: 'enter' }).doc)).toBe('あ大\nい')
   })
 })
