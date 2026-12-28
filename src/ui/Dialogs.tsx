@@ -266,3 +266,12 @@ export function ShortcutsDialog({ onClose }: Props) {
     </Modal>
   )
 }
+
+export function AboutDialog({ onClose }: Props) {
+  return (
+    <Modal title="文テキについて" onClose={onClose}>
+      <p className="text-base font-bold">文テキ　ver.{__APP_VERSION__}</p>
+      <p className="mt-2 max-w-80 text-xs text-stone-600">新しい版は、アプリの画面をすべて閉じて開き直すと使えるようになります。</p>
+    </Modal>
+  )
+}

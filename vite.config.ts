@@ -2,6 +2,7 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
+import { version } from './package.json'
 
 /** 古いブラウザ用の woff を外し、配布サイズを半分にする */
 const woff2Only: Plugin = {
@@ -16,6 +17,7 @@ const woff2Only: Plugin = {
 export default defineConfig({
   // サブパスに置いても動くよう相対パスにする
   base: './',
+  define: { __APP_VERSION__: JSON.stringify(version) },
   // 小さいフォント片を CSS に埋め込まない
   build: { assetsInlineLimit: 0 },
   plugins: [
