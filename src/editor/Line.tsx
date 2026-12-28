@@ -100,10 +100,18 @@ function Combined({ text }: { text: string }) {
 export const LineView = memo(function LineView(props: Props) {
   const { cells, start, end, cols, mags, slots, vertical, offset, leading } = props
   const out = []
+  /** 枠で途切れずに i 番目の文字とつながっている範囲 */
+  const run = (i: number): [number, number] => {
+    const cut = (k: number) => slots[k] > slots[k - 1] + mags[k - 1]
+    let [a, b] = [i, i + 1]
+    while (a > start && !cut(a)) a--
+    while (b < end && !cut(b)) b++
+    return [a, b]
+  }
   for (let i = start; i < end; i++) {
     const cell = cells[i]
     const { char } = cell
-    const group = cell.group ? groupRubyAt(cells, i, start, end) : null
+    const group = cell.group ? groupRubyAt(cells, i, ...run(i)) : null
     const inGroup = !!cell.group && groupRange(cells, i) !== null
     const notes = cell.ruby || cell.okurigana || cell.kaeriten || group
     if ((char === '' || char === ' ' || char === '　') && !notes) continue

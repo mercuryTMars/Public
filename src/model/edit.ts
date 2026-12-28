@@ -1,9 +1,9 @@
-import { getLayout, posToVisual } from './layout'
+import { getLayout, posToVisual, type VisualLine } from './layout'
 import { Placer, scaleOf } from './scale'
 import { isCombined, isHalf, splitChars, widthOf } from './text'
 import {
-  comparePos, EMPTY_CELL, hasBorders, makeCell, NO_BORDERS,
-  type Borders, type Cell, type JDoc, type Paragraph, type Pos,
+  allParagraphs, comparePos, EMPTY_CELL, hasBorders, makeCell, NO_BORDERS,
+  type Borders, type Box, type Cell, type JDoc, type Paragraph, type Pos,
 } from './types'
 
 export interface EditResult {
@@ -13,13 +13,19 @@ export interface EditResult {
 
 const withParagraphs = (doc: JDoc, paragraphs: Paragraph[]): JDoc => ({ ...doc, paragraphs })
 
-/** 段落の、本文以外の指定（段抜き・文字の大きさ） */
-const styleOf = ({ cells: _, ...style }: Paragraph): Omit<Paragraph, 'cells'> => style
+/** 段落の、本文以外の指定（段抜き・文字の大きさ）。枠は1つしか無いものなので、写さない */
+const styleOf = ({ cells: _, boxes: _b, ...style }: Paragraph): Omit<Paragraph, 'cells' | 'boxes'> => style
+
+/** 段落に付いた枠を入れ替える。無くなれば項目ごと外す */
+export function withBoxes({ boxes: _, ...par }: Paragraph, boxes: Box[]): Paragraph {
+  return boxes.length ? { ...par, boxes } : par
+}
 
 export function replaceParagraph(doc: JDoc, p: number, ...next: Paragraph[]): JDoc {
-  // 段抜きと文字の大きさは、置き換えた先頭の段落が引き継ぐ
+  // 段抜き・文字の大きさ・枠は、置き換えた先頭の段落が引き継ぐ
   const [first, ...rest] = next
-  const kept = { ...styleOf(doc.paragraphs[p]), ...first }
+  const { boxes } = doc.paragraphs[p]
+  const kept = { ...styleOf(doc.paragraphs[p]), ...(boxes && { boxes }), ...first }
   return withParagraphs(doc, [...doc.paragraphs.slice(0, p), kept, ...rest, ...doc.paragraphs.slice(p + 1)])
 }
 
@@ -36,10 +42,10 @@ export function resized(cell: Cell, sizePt: number | undefined): Cell {
 }
 
 /** 1つの段落へ文字を入れる。cells を直接書き換え、次の位置を返す */
-function putCells(cells: Cell[], offset: number, added: Cell[], overwrite: boolean, lineStart: number, magOf: (c: Cell) => number): number {
-  const placer = new Placer()
-  const put = (c: Cell) => placer.put(isHalf(c.char), magOf(c))
-  for (let i = lineStart; i < offset; i++) put(cells[i])
+function putCells(cells: Cell[], offset: number, added: Cell[], overwrite: boolean, line: VisualLine, chars: number, magOf: (c: Cell) => number): number {
+  const placer = new Placer(line.segs, chars * 2)
+  const prev = offset - 1
+  if (prev >= line.start) placer.resume(line.slots[prev], line.mags[prev], isHalf(cells[prev].char), line.cols[prev] !== line.slots[prev] * 2)
   // 同じ大きさの文字に挟まれた位置に入れた文字は、その大きさに揃える。端に入れた文字は段落の大きさになる
   const between = offset > 0 && cells[offset - 1].sizePt === cells[offset]?.sizePt ? cells[offset]?.sizePt : undefined
   for (const plain of added) {
@@ -80,6 +86,9 @@ function putCells(cells: Cell[], offset: number, added: Cell[], overwrite: boole
   return offset
 }
 
+/** 段落の中の何行目か */
+export const lineOf = (doc: JDoc, pos: Pos) => posToVisual(doc, pos).line - getLayout(doc).firstLine[pos.p]
+
 /** 段落の配列を挿入する。要素の境目が改行になる */
 export function insertCells(doc: JDoc, pos: Pos, parts: Cell[][], overwrite: boolean): EditResult {
   const vis = getLayout(doc).lines[posToVisual(doc, pos).line]
@@ -88,17 +97,26 @@ export function insertCells(doc: JDoc, pos: Pos, parts: Cell[][], overwrite: boo
   const chars = getLayout(doc).frames[vis.frame].chars
   const magOf = (c: Cell) => scaleOf(doc.settings, c.sizePt ?? par.sizePt, chars).mag
   if (parts.length === 1) {
-    const o = putCells(cells, pos.o, parts[0], overwrite, vis.start, magOf)
+    const o = putCells(cells, pos.o, parts[0], overwrite, vis, chars, magOf)
     return { doc: replaceParagraph(doc, pos.p, { cells }), pos: { p: pos.p, o } }
   }
   const tail = cells.splice(pos.o)
-  putCells(cells, pos.o, parts[0], false, vis.start, magOf)
+  putCells(cells, pos.o, parts[0], false, vis, chars, magOf)
   // 段抜きや大きい文字の行の途中で改行したときは後ろにも引き継ぎ、行末で改行したときは普通の段落に戻す
   const style = tail.length > 0 ? styleOf(doc.paragraphs[pos.p]) : {}
   const middle = parts.slice(1, -1).map((c) => ({ cells: c, ...style }))
   const last = parts[parts.length - 1]
+  // 改行した位置より後ろの行にある枠は、後ろの本文に付いていく
+  const n = lineOf(doc, pos)
+  const moves = (b: Box) => tail.length > 0 && (b.line > n || (b.line === n && pos.o === vis.start))
+  const boxes = par.boxes ?? []
   return {
-    doc: replaceParagraph(doc, pos.p, { cells }, ...middle, { cells: [...last, ...tail], ...style }),
+    doc: withParagraphs(doc, [
+      ...doc.paragraphs.slice(0, pos.p),
+      withBoxes({ ...styleOf(par), cells }, boxes.filter((b) => !moves(b))), ...middle,
+      withBoxes({ cells: [...last, ...tail], ...style }, boxes.filter(moves).map((b) => ({ ...b, line: b.line - n }))),
+      ...doc.paragraphs.slice(pos.p + 1),
+    ]),
     pos: { p: pos.p + parts.length - 1, o: last.length },
   }
 }
@@ -140,10 +158,16 @@ export function deleteRange(doc: JDoc, a: Pos, b: Pos, overwrite: boolean): Edit
   const cells = [...doc.paragraphs[s.p].cells.slice(0, s.o), ...doc.paragraphs[e.p].cells.slice(e.o)]
   // 空の段落とつなぐときは、文字のある側の指定（段抜き・文字の大きさ）を残す
   const style = styleOf(doc.paragraphs[doc.paragraphs[s.p].cells.length ? s.p : e.p])
-  return {
-    doc: withParagraphs(doc, [...doc.paragraphs.slice(0, s.p), { ...style, cells }, ...doc.paragraphs.slice(e.p + 1)]),
-    pos,
-  }
+  const joined = (boxes: Box[]) =>
+    withParagraphs(doc, [...doc.paragraphs.slice(0, s.p), withBoxes({ ...style, cells }, boxes), ...doc.paragraphs.slice(e.p + 1)])
+  // 前後の段落に付いた枠は、つないだ段落の近い行に残す
+  const kept = doc.paragraphs[s.p].boxes ?? []
+  const moved = e.p > s.p ? doc.paragraphs[e.p].boxes : undefined
+  const next = joined(kept)
+  if (!moved) return { doc: next, pos }
+  const shift = lineOf(next, pos)
+  const from = lineOf(doc, e)
+  return { doc: joined([...kept, ...moved.map((b) => ({ ...b, line: shift + Math.max(0, b.line - from) }))]), pos }
 }
 
 export function backspace(doc: JDoc, { p, o }: Pos, overwrite: boolean): EditResult {
@@ -224,4 +248,11 @@ export const cellsToText = (parts: Cell[][]): string =>
   }).join('\n')
 
 export const countChars = (doc: JDoc): number =>
-  doc.paragraphs.reduce((n, { cells }) => cells.reduce((m, c) => m + (isCombined(c.char) ? c.char.length : c.char ? 1 : 0), n), 0)
+  allParagraphs(doc).reduce((n, { cells }) => cells.reduce((m, c) => m + (isCombined(c.char) ? c.char.length : c.char ? 1 : 0), n), 0)
+
+/** 段落の枠を1つ加える */
+export const addBox = (doc: JDoc, p: number, box: Box): JDoc =>
+  withParagraphs(doc, doc.paragraphs.map((par, i) => (i === p ? { ...par, boxes: [...(par.boxes ?? []), box] } : par)))
+
+export const removeBox = (doc: JDoc, p: number, i: number): JDoc =>
+  withParagraphs(doc, doc.paragraphs.map((par, n) => (n === p ? withBoxes(par, (par.boxes ?? []).filter((_, k) => k !== i)) : par)))

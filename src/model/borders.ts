@@ -1,8 +1,8 @@
 import { replaceParagraph } from './edit'
-import { cellAt, getLayout, lineIn, usedSlots, type VisualLine } from './layout'
+import { cellAt, getLayout, inBox, lineIn, restSlots, type VisualLine } from './layout'
 import {
   EMPTY_CELL, hasBorders, NO_BORDERS, SIDES,
-  type Borders, type JDoc, type LineStyle, type Side, type WritingMode,
+  type Borders, type JDoc, type LineStyle, type Paragraph, type Side, type WritingMode,
 } from './types'
 
 /**
@@ -40,13 +40,21 @@ export const edgeOfSide = (x: number, y: number, side: Side): Edge => ({
 })
 
 /** 行が無い場所に空段落を補う。段抜きの前などでは、その手前に補う */
-function ensureLine(doc: JDoc, frame: number, local: number): JDoc {
-  const { frames, lines } = getLayout(doc)
+export function ensureLine(doc: JDoc, frame: number, local: number): JDoc {
+  const { frames, lines, boxes } = getLayout(doc)
   const target = frames[frame]
   if (local < target.count) return doc
+  const last = lines[target.first + target.n - 1] as VisualLine | undefined
+  if (!last) return doc
+  if (boxes.some((b) => b.frame === frame || b.frame === last.frame)) {
+    // 枠をよける行があると必要な数を先に決められないので、1つずつ補う
+    const next = { ...doc, paragraphs: [...doc.paragraphs.slice(0, last.p + 1), { cells: [] }, ...doc.paragraphs.slice(last.p + 1)] }
+    const f = getLayout(next).frames[frame]
+    return f.count > target.count || f.first > target.first ? ensureLine(next, frame, local) : doc
+  }
   let missing = local + 1 - target.count
   for (let i = frame; frames[i].count === 0; i--) missing += frames[i - 1].capacity - frames[i - 1].count
-  const p = lines[target.first + target.n - 1].p
+  const { p } = last
   const extra = Array.from({ length: missing }, () => ({ cells: [] }))
   return { ...doc, paragraphs: [...doc.paragraphs.slice(0, p + 1), ...extra, ...doc.paragraphs.slice(p + 1)] }
 }
@@ -57,10 +65,9 @@ function ensureCell(doc: JDoc, frame: number, local: number, slot: number): JDoc
   const line = lineIn(doc, frame, local)
   if (line < 0 || cellAt(doc, line, slot)) return doc
   const l = getLayout(doc).lines[line]
-  const used = usedSlots(l)
-  const room = Math.floor((getLayout(doc).frames[frame].chars - used) / l.mag)
+  const rest = restSlots(l, getLayout(doc).frames[frame].chars)
   // 折り返しの途中（禁則の追い出しでできた空き）では行末まで埋め、後ろの文字を動かさない
-  const count = l.isLast ? Math.min(room, Math.floor((slot - used) / l.mag) + 1) : room
+  const count = l.isLast ? rest.filter((at) => at <= slot).length : rest.length
   const cells = [...doc.paragraphs[l.p].cells]
   cells.splice(l.end, 0, ...Array.from({ length: count }, () => EMPTY_CELL))
   return replaceParagraph(doc, l.p, { cells })
@@ -108,9 +115,8 @@ export function setEdge(doc: JDoc, frame: number, edge: Edge, style: LineStyle |
     const cell = at && doc.paragraphs[at.p].cells[at.o]
     const l = lines[line] as VisualLine | undefined
     const big = !!l && ((at ? l.mags[at.o] : l.mag) > 1 || l.rows > 1)
-    // 大きい文字の行の端で、大きいマスが入らずに余った場所には線を持たせられない
-    const used = l ? usedSlots(l) : 0
-    const spare = !!l && !at && s.slot >= used + Math.floor((chars - used) / l.mag) * l.mag
+    // 本文を入れる枠の中と、大きい文字の行の端で大きいマスが入らずに余った場所には線を持たせられない
+    const spare = inBox(doc, frame, s.line, s.slot) || (l ? !at && !restSlots(l, chars).some((r) => s.slot >= r && s.slot < r + l.mag) : s.line < frames[frame].count)
     // 大きいマスの辺は1本で複数のマスにまたがる。すでに線があれば、残りが消えないようそのまま持たせる
     const rank = spare ? -1 : !cell ? 0 : big && cell.borders[c.side] ? 3 : cell.char ? 2 : 1
     return { ...c, local: s.line, slot: s.slot, rank, at }
@@ -148,9 +154,14 @@ const STRENGTH: Record<LineStyle, number> = { dashed: 1, solid: 2, double: 3, th
 
 /** 枠の中の罫線を、辺として重複なく集める */
 export function collectEdges(doc: JDoc, frame: number): { edge: Edge; style: LineStyle }[] {
-  const { lines, frames } = getLayout(doc)
+  const { lines, frames, boxes } = getLayout(doc)
   const { first, n } = frames[frame]
   const found = new Map<string, { edge: Edge; style: LineStyle }>()
+  const add = (edge: Edge, style: LineStyle) => {
+    const key = `${edge.dir}${edge.x},${edge.y}`
+    const old = found.get(key)
+    if (!old || STRENGTH[style] > STRENGTH[old.style]) found.set(key, { edge, style })
+  }
   for (let i = 0; i < n; i++) {
     const line = lines[first + i]
     const { cells } = doc.paragraphs[line.p]
@@ -167,14 +178,38 @@ export function collectEdges(doc: JDoc, frame: number): { edge: Edge; style: Lin
         const across = side === 'top' || side === 'bottom'
         for (let k = across ? x0 : a.y; k <= (across ? x1 : b.y); k++) {
           const edge = across ? edgeOfSide(k, side === 'top' ? a.y : b.y, side) : edgeOfSide(side === 'left' ? x0 : x1, k, side)
-          const key = `${edge.dir}${edge.x},${edge.y}`
-          const old = found.get(key)
-          if (!old || STRENGTH[style] > STRENGTH[old.style]) found.set(key, { edge, style })
+          add(edge, style)
         }
       }
     }
   }
+  // 本文を入れる枠の外枠
+  for (const b of boxes) {
+    const style = b.frame === frame && !b.pad ? doc.paragraphs[b.p].boxes![b.i].border : null
+    if (!style) continue
+    const p = slotToGrid(doc, frame, b.local, b.slot)
+    const q = slotToGrid(doc, frame, b.local + b.lines - 1, b.slot + b.chars - 1)
+    const [x0, x1] = p.x < q.x ? [p.x, q.x] : [q.x, p.x]
+    for (let x = x0; x <= x1; x++) { add(edgeOfSide(x, p.y, 'top'), style); add(edgeOfSide(x, q.y, 'bottom'), style) }
+    for (let y = p.y; y <= q.y; y++) { add(edgeOfSide(x0, y, 'left'), style); add(edgeOfSide(x1, y, 'right'), style) }
+  }
   return [...found.values()]
+}
+
+/** 余白のある枠の外枠。余白の真ん中に引くので、座標は方眼に乗らない */
+export function paddedBoxEdges(doc: JDoc, frame: number): (Edge & { length: number; style: LineStyle })[] {
+  return getLayout(doc).boxes.filter((b) => b.frame === frame && b.pad).flatMap((b) => {
+    const style = doc.paragraphs[b.p].boxes![b.i].border
+    if (!style) return []
+    const p = slotToGrid(doc, frame, b.local, b.slot)
+    const q = slotToGrid(doc, frame, b.local + b.lines - 1, b.slot + b.chars - 1)
+    const [x0, x1] = [Math.min(p.x, q.x) + 0.25, Math.max(p.x, q.x) + 0.75]
+    const [y0, y1] = [p.y + 0.25, q.y + 0.75]
+    return [
+      ...[y0, y1].map((y) => ({ dir: 'h' as const, x: x0, y, length: x1 - x0, style })),
+      ...[x0, x1].map((x) => ({ dir: 'v' as const, x, y: y0, length: y1 - y0, style })),
+    ]
+  })
 }
 
 /** 一直線に続く同じ線種の辺を1本にまとめる（継ぎ目の濁りや破線の途切れを防ぐ） */
@@ -195,16 +230,18 @@ const rotate = (b: Borders, to: WritingMode): Borders =>
       ? { top: b.left, right: b.top, bottom: b.right, left: b.bottom }
       : { left: b.top, top: b.right, right: b.bottom, bottom: b.left }
 
+function rotateParagraph(par: Paragraph, mode: WritingMode): Paragraph {
+  if (par.boxes) par = { ...par, boxes: par.boxes.map((b) => ({ ...b, paragraphs: b.paragraphs.map((q) => rotateParagraph(q, mode)) })) }
+  if (!par.cells.some(hasBorders)) return par
+  return { ...par, cells: par.cells.map((c) => (hasBorders(c) ? { ...c, borders: rotate(c.borders, mode) } : c)) }
+}
+
 /** 縦書き/横書きの切替。文字に対する罫線の位置関係を保つ */
 export function setWritingMode(doc: JDoc, mode: WritingMode): JDoc {
   if (doc.settings.writingMode === mode) return doc
   return {
     ...doc,
     settings: { ...doc.settings, writingMode: mode },
-    paragraphs: doc.paragraphs.map((par) =>
-      par.cells.some(hasBorders)
-        ? { ...par, cells: par.cells.map((c) => (hasBorders(c) ? { ...c, borders: rotate(c.borders, mode) } : c)) }
-        : par,
-    ),
+    paragraphs: doc.paragraphs.map((par) => rotateParagraph(par, mode)),
   }
 }

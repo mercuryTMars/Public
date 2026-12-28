@@ -1,23 +1,28 @@
 import { setEdge, setRect, setWritingMode, type Edge, type Rect } from '../model/borders'
+import { boxDoc, editBox, moveBox, placedBox, putBox, sameBox, type BoxPatch, type BoxPlace, type BoxRef } from '../model/box'
 import { combine, combinedAt, separate } from '../model/combine'
 import {
-  backspace, deleteForward, deleteRange, enter, insertCells, mapRange, order, setCharSize, setSize, setSpan, type EditResult,
+  addBox, backspace, deleteForward, deleteRange, enter, insertCells, lineOf, mapRange, order, removeBox, setCharSize, setSize, setSpan, type EditResult,
 } from '../model/edit'
 import { getLayout, posToVisual, visualToPos } from '../model/layout'
 import {
-  comparePos, newDoc, type Cell, type DocSettings, type JDoc, type LineStyle, type Pos,
+  comparePos, newDoc, type Box, type Cell, type DocSettings, type JDoc, type LineStyle, type Pos,
 } from '../model/types'
 
 export type BorderTool = 'pen' | 'box' | 'eraser'
 export type Move = 'nextChar' | 'prevChar' | 'nextLine' | 'prevLine' | 'lineStart' | 'lineEnd' | 'nextPage' | 'prevPage'
 
-interface Snapshot { doc: JDoc; caret: Pos }
+interface Snapshot { doc: JDoc; caret: Pos; inside: BoxRef | null }
 
 export interface EditorState {
   doc: JDoc
   savedDoc: JDoc
   caret: Pos
   anchor: Pos | null
+  /** 選択中の、本文を入れる枠 */
+  box: BoxRef | null
+  /** 中を編集している枠。このとき caret と anchor は、枠の中の文章の位置を表す */
+  inside: BoxRef | null
   /** 行をまたぐ移動で保つ桁位置 */
   goal: number | null
   past: Snapshot[]
@@ -39,10 +44,16 @@ export type Action =
   | { type: 'saved'; doc: JDoc }
   | { type: 'insert'; parts: Cell[][] }
   | { type: 'enter' | 'backspace' | 'delete' | 'deleteSelection' | 'undo' | 'redo' | 'selectAll' | 'combine' }
-  | { type: 'caret'; pos: Pos; extend: boolean }
+  | { type: 'caret'; pos: Pos; extend: boolean; at?: BoxRef | null }
   | { type: 'move'; move: Move; extend: boolean }
   | { type: 'settings'; patch: Partial<DocSettings> }
   | { type: 'annotate'; at: Pos; values: Annotation[]; tag?: string }
+  | { type: 'addBox'; box: Omit<Box, 'line' | 'paragraphs'> }
+  | { type: 'selectBox'; at: BoxRef }
+  | { type: 'removeBox' }
+  | { type: 'editBox'; patch: BoxPatch }
+  | { type: 'moveBox'; to: BoxPlace }
+  | { type: 'nudgeBox'; move: Move; resize: boolean }
   | { type: 'strokeStart' | 'strokeEnd' }
   | { type: 'span'; on: boolean }
   | { type: 'size' | 'charSize'; sizePt: number | null }
@@ -53,7 +64,7 @@ export type Action =
 const HISTORY = 300
 
 export const initialState = (doc: JDoc = newDoc()): EditorState => ({
-  doc, savedDoc: doc, caret: { p: 0, o: 0 }, anchor: null, goal: null, past: [], future: [], tag: null,
+  doc, savedDoc: doc, caret: { p: 0, o: 0 }, anchor: null, box: null, inside: null, goal: null, past: [], future: [], tag: null,
   strokeBase: null, mode: 'text', overwrite: false, tool: 'pen', lineStyle: 'solid',
 })
 
@@ -82,13 +93,13 @@ const clampPos = (doc: JDoc, pos: Pos): Pos => {
 }
 
 function commit(s: EditorState, r: EditResult, tag: string | null = null, anchor: Pos | null = null): EditorState {
-  const base = { ...s, caret: r.pos, anchor, goal: null }
+  const base = { ...s, caret: r.pos, anchor, box: null, goal: null }
   if (r.doc === s.doc) return base
   const merge = tag !== null && tag === s.tag
   return {
     ...base,
     doc: r.doc,
-    past: merge ? s.past : [...s.past.slice(1 - HISTORY), { doc: s.doc, caret: s.caret }],
+    past: merge ? s.past : [...s.past.slice(1 - HISTORY), { doc: s.doc, caret: s.caret, inside: s.inside }],
     future: [],
     tag,
   }
@@ -136,10 +147,68 @@ function moveCaret(s: EditorState, move: Move, extend: boolean): EditorState {
       if (line !== vis.line) pos = visualToPos(doc, line, goal)
     }
   }
-  return { ...s, caret: pos, anchor, goal, tag: null }
+  return { ...s, caret: pos, anchor, box: null, goal, tag: null }
 }
 
+/** 編集の対象。枠の中を編集しているときは、枠の中身を文書とみなした状態を返す */
+export function focusOf(s: EditorState): EditorState {
+  const placed = s.inside && placedBox(s.doc, s.inside)
+  return placed ? { ...s, doc: boxDoc(s.doc, placed), box: null, inside: null } : s
+}
+
+/** 枠の中の文章の最後へカーソルを入れる */
+export function enterBox(s: EditorState, at: BoxRef): EditorState {
+  const { paragraphs } = s.doc.paragraphs[at.p].boxes![at.i]
+  const p = paragraphs.length - 1
+  return { ...s, inside: at, box: null, caret: { p, o: paragraphs[p].cells.length }, anchor: null, goal: null, tag: null }
+}
+
+/** 枠の始まりから段の終わりまでの行数。段抜きの段は、ページの終わりまで広がる */
+export function roomBelow(doc: JDoc, b: { frame: number; local: number }): number {
+  const f = getLayout(doc).frames[b.frame]
+  return (f.tier === 'full' ? doc.settings.linesPerPage : f.capacity) - b.local
+}
+
+/** 選んでいる枠（中を編集しているときはその枠）の大きさ・線・余白を変える */
+function changeBox(s: EditorState, patch: BoxPatch, tag: string | null = null): EditorState {
+  const at = s.inside ?? s.box
+  if (!at) return s
+  const now = s.doc.paragraphs[at.p].boxes![at.i]
+  if ((Object.keys(patch) as (keyof BoxPatch)[]).every((k) => (k === 'pad' ? !!now.pad === !!patch.pad : now[k] === patch[k]))) return s
+  return { ...commit(s, { doc: editBox(s.doc, at, patch), pos: s.caret }, tag, s.anchor), box: s.box }
+}
+
+/** 選んでいる枠を移し、選んだままにする */
+function shiftBox(s: EditorState, to: BoxPlace, tag: string | null = null): EditorState {
+  const b = s.box && placedBox(s.doc, s.box)
+  if (!b || (b.frame === to.frame && b.local === to.local && b.slot === to.slot)) return s
+  const r = moveBox(s.doc, b, to)
+  const next = commit(s, { doc: r.doc, pos: { p: 0, o: 0 } }, tag)
+  return { ...reduce(next, { type: 'selectBox', at: r.at }), tag: next.tag }
+}
+
+/** 枠の中にカーソルがあるとき、枠の中身に対して行う操作 */
+const INNER = new Set<Action['type']>([
+  'insert', 'enter', 'backspace', 'delete', 'deleteSelection', 'selectAll', 'combine', 'move', 'annotate', 'size', 'charSize', 'rect',
+])
+
 export function reducer(s: EditorState, a: Action): EditorState {
+  // 枠を選んだまま文字を打つと、枠の中に入る
+  if (s.box && a.type === 'enter') return enterBox(s, s.box)
+  if (s.box && a.type === 'insert') return reducer(enterBox(s, s.box), a)
+  if (!s.inside || !INNER.has(a.type)) return reduce(s, a)
+  const inner = { ...focusOf(s), past: [], future: [] }
+  const r = reduce(inner, a)
+  const same = r.doc === inner.doc
+  return {
+    ...s, caret: r.caret, anchor: r.anchor, goal: r.goal, tag: r.tag,
+    doc: same ? s.doc : putBox(s.doc, s.inside, r.doc.paragraphs),
+    past: r.past.length ? [...s.past.slice(1 - HISTORY), { doc: s.doc, caret: s.caret, inside: s.inside }] : s.past,
+    future: same ? s.future : [],
+  }
+}
+
+function reduce(s: EditorState, a: Action): EditorState {
   switch (a.type) {
     case 'load': {
       const fresh = initialState(a.doc)
@@ -158,6 +227,7 @@ export function reducer(s: EditorState, a: Action): EditorState {
     }
     case 'backspace':
     case 'delete': {
+      if (s.box) return reducer(s, { type: 'removeBox' })
       const sel = selectionOf(s)
       if (sel) return commit(s, deleteRange(s.doc, sel[0], sel[1], s.overwrite))
       return commit(s, (a.type === 'backspace' ? backspace : deleteForward)(s.doc, s.caret, s.overwrite))
@@ -170,21 +240,23 @@ export function reducer(s: EditorState, a: Action): EditorState {
       const prev = s.past.at(-1)
       if (!prev || s.strokeBase) return s
       return {
-        ...s, ...prev, anchor: null, goal: null, tag: null,
-        past: s.past.slice(0, -1), future: [{ doc: s.doc, caret: s.caret }, ...s.future],
+        ...s, ...prev, anchor: null, box: null, goal: null, tag: null,
+        past: s.past.slice(0, -1), future: [{ doc: s.doc, caret: s.caret, inside: s.inside }, ...s.future],
       }
     }
     case 'redo': {
       const [next, ...future] = s.future
       if (!next || s.strokeBase) return s
-      return { ...s, ...next, anchor: null, goal: null, tag: null, past: [...s.past, { doc: s.doc, caret: s.caret }], future }
+      return { ...s, ...next, anchor: null, box: null, goal: null, tag: null, past: [...s.past, { doc: s.doc, caret: s.caret, inside: s.inside }], future }
     }
     case 'selectAll': {
       const p = s.doc.paragraphs.length - 1
-      return { ...s, anchor: { p: 0, o: 0 }, caret: { p, o: s.doc.paragraphs[p].cells.length }, goal: null, tag: null }
+      return { ...s, box: null, anchor: { p: 0, o: 0 }, caret: { p, o: s.doc.paragraphs[p].cells.length }, goal: null, tag: null }
     }
     case 'caret':
-      return { ...s, caret: a.pos, anchor: a.extend ? (s.anchor ?? s.caret) : null, goal: null, tag: null }
+      // 本文と枠の中を行き来するときは、範囲選択をつなげない
+      if (a.at !== undefined && !sameBox(a.at, s.inside)) return { ...s, inside: a.at, caret: a.pos, anchor: null, box: null, goal: null, tag: null }
+      return { ...s, caret: a.pos, anchor: a.extend ? (s.anchor ?? s.caret) : null, box: null, goal: null, tag: null }
     case 'move':
       return moveCaret(s, a.move, a.extend)
     case 'settings': {
@@ -217,8 +289,47 @@ export function reducer(s: EditorState, a: Action): EditorState {
       })
       return commit(s, { doc, pos: s.caret }, a.tag ?? null, s.anchor)
     }
+    case 'addBox': {
+      const { p } = s.caret
+      const i = s.doc.paragraphs[p].boxes?.length ?? 0
+      const box = { ...a.box, line: lineOf(s.doc, s.caret), paragraphs: [{ cells: [] }] }
+      return enterBox(commit(s, { doc: addBox(s.doc, p, box), pos: s.caret }), { p, i })
+    }
+    case 'selectBox': {
+      // カーソルも枠の付いた行へ移し、続けて文字を打っても離れた場所に入らないようにする
+      const { p } = a.at
+      const { lines, firstLine } = getLayout(s.doc)
+      const box = s.doc.paragraphs[p].boxes?.[a.at.i]
+      if (!box) return s
+      let l = firstLine[p]
+      for (let n = 0; n < box.line && !lines[l].isLast; n++) l++
+      return { ...s, caret: { p, o: lines[l].start }, anchor: null, box: a.at, inside: null, goal: null, tag: null }
+    }
+    case 'editBox':
+      return changeBox(s, a.patch)
+    case 'moveBox':
+      return shiftBox(s, a.to)
+    case 'nudgeBox': {
+      const b = s.box && placedBox(s.doc, s.box)
+      if (!b) return s
+      const across = { nextLine: 1, prevLine: -1 }[a.move as string] ?? 0
+      const along = { nextChar: 1, prevChar: -1 }[a.move as string] ?? 0
+      const { chars } = getLayout(s.doc).frames[b.frame]
+      const room = roomBelow(s.doc, b)
+      if (!a.resize) {
+        const to = { frame: b.frame, local: b.local + across, slot: b.slot + along }
+        if (to.local < 0 || to.slot < 0 || to.slot + b.chars > chars || (across > 0 && b.lines >= room)) return s
+        return shiftBox(s, to, 'nudgeBox')
+      }
+      const [lines, wide] = [b.lines + across, b.chars + along]
+      if (lines <= b.pad || wide <= b.pad || (across > 0 && lines > room) || b.slot + wide > chars) return s
+      return changeBox(s, { slot: b.slot, lines: lines - b.pad, chars: wide - b.pad }, 'sizeBox')
+    }
+    case 'removeBox':
+      if (s.inside) return reduce(reduce(s, { type: 'selectBox', at: s.inside }), a)
+      return s.box ? commit(s, { doc: removeBox(s.doc, s.box.p, s.box.i), pos: s.caret }) : s
     case 'strokeStart':
-      return { ...s, strokeBase: s.doc, anchor: null }
+      return { ...s, strokeBase: s.doc, anchor: null, box: null }
     case 'strokeEnd': {
       if (!s.strokeBase) return s
       const base = s.strokeBase
@@ -254,6 +365,8 @@ export function reducer(s: EditorState, a: Action): EditorState {
       return commit(s, { doc, pos: s.caret }, null, s.anchor)
     }
     case 'ui':
+      // 罫線は本文の方眼に引くので、枠の外へ出る
+      if (a.patch.mode === 'border' && s.inside) return { ...reduce(s, { type: 'selectBox', at: s.inside }), ...a.patch, box: null }
       return { ...s, ...a.patch }
   }
 }

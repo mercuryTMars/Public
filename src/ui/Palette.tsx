@@ -7,7 +7,7 @@ import { groupRange } from '../model/ruby'
 import { scaleOf } from '../model/scale'
 import type { LineStyle } from '../model/types'
 import { FontField } from './FontField'
-import { annotationTarget, selectionOf, type Action, type Annotation, type EditorState } from '../state/editor'
+import { annotationTarget, focusOf, selectionOf, type Action, type Annotation, type EditorState } from '../state/editor'
 
 const TABS: [PaletteTab, string][] = [['border', '罫線'], ['kanbun', '漢文・ルビ'], ['style', '文書スタイル']]
 const KAERITEN = ['レ', '一', '二', '三', '上', '中', '下', '甲', '乙', '天', '地', '人']
@@ -111,7 +111,8 @@ function BorderPanel({ s, dispatch, c }: Props) {
   )
 }
 
-function KanbunPanel({ s, dispatch, c, refocus }: Props) {
+function KanbunPanel({ s: outer, dispatch, c, refocus }: Props) {
+  const s = focusOf(outer)
   const target = annotationTarget(s)
   if (!target) return <p className="text-xs text-stone-600">文字を選択するか、文字の横にカーソルを置いてください。</p>
   const cells = sliceRange(s.doc, target[0], target[1]).flat()
@@ -164,15 +165,16 @@ function KanbunPanel({ s, dispatch, c, refocus }: Props) {
   )
 }
 
-function StylePanel({ s, dispatch, c, refocus }: Props) {
-  const { settings } = s.doc
+function StylePanel({ s: outer, dispatch, c, refocus }: Props) {
+  const { settings } = outer.doc
+  const s = focusOf(outer)
   const sel = selectionOf(s)
   const par = s.doc.paragraphs[(sel ?? [s.caret])[0].p]
   const lineSize = par.sizePt ?? settings.fontSizePt
   const picked = sel ? sliceRange(s.doc, sel[0], sel[1]).flat() : []
   const charSize = picked[0]?.sizePt ?? lineSize
   const uses = (sizePt: number) => {
-    const { mag, rows } = scaleOf(settings, sizePt, settings.charsPerLine * (settings.columns === 2 && par.span ? 2 : 1))
+    const { mag, rows } = scaleOf(s.doc.settings, sizePt, s.doc.settings.charsPerLine * (s.doc.settings.columns === 2 && par.span ? 2 : 1))
     return `1文字で${mag}マス・${rows}行分を使います。`
   }
   const warning = fitWarning(settings)
