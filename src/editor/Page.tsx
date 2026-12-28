@@ -1,7 +1,8 @@
 import { memo, useMemo, type ReactNode } from 'react'
 import { collectEdges, mergeEdges } from '../model/borders'
-import { getLayout, usedSlots, type VisualLine } from '../model/layout'
+import { getLayout, restSlots, type PlacedBox, type VisualLine } from '../model/layout'
 import type { JDoc, LineStyle } from '../model/types'
+import type { BoxRef } from '../state/editor'
 import { fontStack, frameGeometry, ptToPx, unitRect, type FrameGeometry, type Geometry } from './geometry'
 import { LineView } from './Line'
 
@@ -48,10 +49,9 @@ const GridLayer = memo(function GridLayer({ g }: { g: FrameGeometry }) {
 
 /** 大きい文字の行では、文字の真ん中を通る線を隠し、大きいマスの線を引き直す */
 function BigGrid({ g, line }: { g: FrameGeometry; line: VisualLine }) {
-  const total = g.vertical ? g.rows : g.cols
-  const at = new Set(line.slots.slice(line.start, line.end))
-  let end = usedSlots(line)
-  for (; end + line.mag <= total; end += line.mag) at.add(end)
+  const rest = restSlots(line, g.vertical ? g.rows : g.cols)
+  const at = new Set([...line.slots.slice(line.start, line.end), ...rest])
+  const end = rest.length ? rest[rest.length - 1] + line.mag : line.slots[line.end - 1] + line.mags[line.end - 1]
   const r = unitRect(g, line.local, 0, end * 2, line.rows)
   let d = `M0 0H${r.width}V${r.height}H0Z`
   for (const slot of at) d += g.vertical ? `M0 ${slot * g.pitch}H${r.width}` : `M${slot * g.pitch} 0V${r.height}`
@@ -59,6 +59,18 @@ function BigGrid({ g, line }: { g: FrameGeometry; line: VisualLine }) {
     <svg className="no-print pointer-events-none absolute overflow-visible" style={{ left: r.left, top: r.top }} width={r.width} height={r.height} data-big-grid>
       <path d={d} stroke="#9fc5d6" strokeWidth={0.5} fill="#fff" />
     </svg>
+  )
+}
+
+/** 本文を入れる枠。外枠の線は罫線と同じ SVG に引く */
+function BoxView({ g, box, showGrid, selected }: { g: FrameGeometry; box: PlacedBox; showGrid: boolean; selected: boolean }) {
+  const r = unitRect(g, box.local, box.slot * 2, (box.slot + box.chars) * 2, box.lines)
+  const [cols, rows] = g.vertical ? [box.lines, box.chars] : [box.chars, box.lines]
+  return (
+    <div className="absolute cursor-default" style={r} data-box={`${box.p}/${box.i}`}>
+      <div className={`no-print absolute inset-0 bg-white ${selected ? 'outline-2 outline-offset-2 outline-sky-600' : showGrid ? '' : 'outline outline-dotted outline-stone-300'}`} data-selected={selected || undefined} />
+      {showGrid && <GridLayer g={{ ...g, cols, rows, areaW: r.width, areaH: r.height }} />}
+    </div>
   )
 }
 
@@ -99,15 +111,16 @@ interface Props {
   active: boolean
   showGrid: boolean
   highlights: Highlight[]
+  selectedBox: BoxRef | null
   /** カーソルのある枠・行・桁。このページに無ければ null */
   current: { frame: number; line: number; slot: number } | null
   /** カーソルなど、その枠に重ねて表示するもの */
   overlay?: { frame: number; node: ReactNode }[]
 }
 
-export const Page = memo(function Page({ doc, page, g, active, showGrid, highlights, current, overlay }: Props) {
+export const Page = memo(function Page({ doc, page, g, active, showGrid, highlights, selectedBox, current, overlay }: Props) {
   const { fontFamily, charsPerLine, columns, columnRule } = doc.settings
-  const { lines, frames } = getLayout(doc)
+  const { lines, frames, boxes } = getLayout(doc)
   const own = frames.map((f, i) => ({ f, i })).filter(({ f }) => f.page === page)
   const at = current && frames[current.frame]
   const charSegments = at?.tier === 'full'
@@ -152,6 +165,9 @@ export const Page = memo(function Page({ doc, page, g, active, showGrid, highlig
               <LineView key={i} cells={doc.paragraphs[l.p].cells} start={l.start} end={l.end} cols={l.cols} mags={l.mags} slots={l.slots} vertical={g.vertical}
                 offset={g.vertical ? (f.capacity - l.local - l.rows) * g.cw : l.local * g.ch} pitch={g.pitch} leading={g.leading * l.rows}
                 fontPx={ptToPx(doc.paragraphs[l.p].sizePt ?? doc.settings.fontSizePt)} />
+            ))}
+            {active && boxes.filter((b) => b.frame === index).map((b) => (
+              <BoxView key={`b${b.p}/${b.i}`} g={fg} box={b} showGrid={showGrid} selected={selectedBox?.p === b.p && selectedBox.i === b.i} />
             ))}
             {active && <BorderLayer doc={doc} frame={index} g={fg} />}
             {overlay?.filter((o) => o.frame === index).map((o) => o.node)}

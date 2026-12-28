@@ -1,6 +1,6 @@
 import {
   DEFAULT_SETTINGS, EMPTY_CELL, hasBorders, LINE_STYLES, makeCell, NO_BORDERS, SIDES,
-  type Borders, type Cell, type DocSettings, type JDoc,
+  type Borders, type Box, type Cell, type DocSettings, type JDoc,
 } from '../model/types'
 import { MAX_GROUP } from '../model/ruby'
 import { isCombined, splitChars } from '../model/text'
@@ -23,7 +23,7 @@ function saveCell(c: Cell): SavedCell {
 }
 
 export const serialize = (doc: JDoc): string =>
-  JSON.stringify({ ...doc, paragraphs: doc.paragraphs.map((p) => ({ cells: p.cells.map(saveCell), ...(p.span && { span: true }), ...(p.sizePt !== undefined && { sizePt: p.sizePt }) })) })
+  JSON.stringify({ ...doc, paragraphs: doc.paragraphs.map((p) => ({ cells: p.cells.map(saveCell), ...(p.span && { span: true }), ...(p.sizePt !== undefined && { sizePt: p.sizePt }), ...(p.boxes && { boxes: p.boxes }) })) })
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
@@ -68,6 +68,20 @@ function loadSize(v: unknown): number {
   return typeof v === 'number' && v >= min && v <= max ? v : fail('文字サイズ')
 }
 
+function loadBoxes(v: unknown): Box[] {
+  if (!Array.isArray(v) || !v.length) fail('枠')
+  return v.map((b: unknown) => {
+    if (!isObj(b)) fail('枠')
+    const int = (k: 'line' | 'slot' | 'lines' | 'chars', min: number) => {
+      const n = b[k]
+      return typeof n === 'number' && Number.isSafeInteger(n) && n >= min ? n : fail('枠')
+    }
+    const { border } = b
+    if (border !== null && !LINE_STYLES.includes(border as never)) fail('枠の線')
+    return { line: int('line', 0), slot: int('slot', 0), lines: int('lines', 1), chars: int('chars', 1), border: border as Box['border'] }
+  })
+}
+
 function loadSettings(v: unknown): DocSettings {
   if (!isObj(v)) fail('設定')
   const s = { ...DEFAULT_SETTINGS, ...v } as DocSettings
@@ -103,16 +117,16 @@ export function deserialize(text: string): JDoc {
     throw new FormatError('文書ファイルとして読み取れませんでした。')
   }
   if (!isObj(raw) || raw.format !== 'jdoc') throw new FormatError('このアプリの文書ファイル（.jdoc）ではありません。')
-  // 版1には段組の設定が無く、既定値（1段組）で補う。版2には熟語のルビ、版3には縦中横のまとまり、版4には行ごと・文字ごとの文字サイズが無い
-  if (![1, 2, 3, 4, 5].includes(raw.version as number)) throw new FormatError(`対応していないファイルの版です（version ${String(raw.version)}）。`)
+  // 版1には段組の設定が無く、既定値（1段組）で補う。版2には熟語のルビ、版3には縦中横のまとまり、版4には行ごと・文字ごとの文字サイズ、版5には本文を入れる枠が無い
+  if (![1, 2, 3, 4, 5, 6].includes(raw.version as number)) throw new FormatError(`対応していないファイルの版です（version ${String(raw.version)}）。`)
   if (!Array.isArray(raw.paragraphs) || raw.paragraphs.length === 0) fail('本文')
   return {
     format: 'jdoc',
-    version: 5,
+    version: 6,
     settings: loadSettings(raw.settings),
     paragraphs: raw.paragraphs.map((p: unknown) =>
       isObj(p) && Array.isArray(p.cells)
-        ? { cells: p.cells.map(loadCell), ...(p.span === true && { span: true as const }), ...(p.sizePt !== undefined && { sizePt: loadSize(p.sizePt) }) }
+        ? { cells: p.cells.map(loadCell), ...(p.span === true && { span: true as const }), ...(p.sizePt !== undefined && { sizePt: loadSize(p.sizePt) }), ...(p.boxes !== undefined && { boxes: loadBoxes(p.boxes) }) }
         : fail('段落')),
   }
 }

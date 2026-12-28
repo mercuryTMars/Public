@@ -6,7 +6,7 @@ import { flushSync } from 'react-dom'
 import { textToCells } from '../model/edit'
 import { caretBlock, frameToPos, getLayout, lineEndUnit, posToVisual } from '../model/layout'
 import { comparePos, type JDoc, type Pos } from '../model/types'
-import { applyInsert, selectionOf, type Action, type EditorState } from '../state/editor'
+import { applyInsert, selectionOf, type Action, type BoxRef, type EditorState } from '../state/editor'
 import { frameGeometry, geometry, ptToPx } from './geometry'
 import { Page, type Highlight } from './Page'
 import { useBorderDrag } from './useBorderDrag'
@@ -21,14 +21,24 @@ function highlightsFor(doc: JDoc, a: Pos, b: Pos, kind: Highlight['kind']) {
   const to = posToVisual(doc, b)
   for (let i = from.line; i <= to.line; i++) {
     // 空行を含む選択が見えるよう、改行の分として半マス足す
-    const end = i === to.line ? to.unit : Math.max(lineEndUnit(doc, lines[i]), lines[i].mag)
+    const end = i === to.line ? to.unit : Math.max(lineEndUnit(doc, lines[i]), (lines[i].home ?? 0) * 2 + lines[i].mag)
     const { frame, local, rows } = lines[i]
-    const h = { frame, line: local, rows, from: i === from.line ? from.unit : 0, to: end, kind }
-    if (h.to <= h.from) continue
-    const { page } = frames[frame]
-    out.set(page, [...(out.get(page) ?? []), h])
+    const { page, chars } = frames[frame]
+    // 本文を入れる枠の上には帯をかけない
+    for (const [a0, b0] of lines[i].segs ?? [[0, chars + 1]]) {
+      const h = { frame, line: local, rows, from: Math.max(a0 * 2, i === from.line ? from.unit : 0), to: Math.min(b0 * 2, end), kind }
+      if (h.to > h.from) out.set(page, [...(out.get(page) ?? []), h])
+    }
   }
   return out
+}
+
+/** 押した場所にある、本文を入れる枠 */
+function boxFrom(e: MouseEvent): BoxRef | null {
+  const el = (e.target as HTMLElement).closest<HTMLElement>('[data-box]')
+  if (!el) return null
+  const [p, i] = el.dataset.box!.split('/').map(Number)
+  return { p, i }
 }
 
 /** 用紙の余白や段の間を押したときに、最も近い段を選ぶ */
@@ -160,6 +170,8 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
       const area = (e.target as HTMLElement).closest<HTMLElement>('[data-area]') ?? nearestArea(paper, e)
       return border.down(e, Number(area.dataset.area))
     }
+    const box = boxFrom(e)
+    if (box) return dispatch({ type: 'selectBox', at: box })
     selecting.current = true
     dispatch({ type: 'caret', pos: posAt(e), extend: e.shiftKey })
   }
@@ -179,7 +191,9 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
     if (composing) return
     selecting.current = false
     // 選択範囲の中なら選択を保ち、外ならその位置へカーソルを移す
-    if (inPaper && s.mode === 'text') {
+    const box = boxFrom(e)
+    if (box && s.mode === 'text') dispatch({ type: 'selectBox', at: box })
+    else if (inPaper && s.mode === 'text') {
       const pos = posAt(e)
       const sel = selectionOf(s)
       if (!sel || comparePos(pos, sel[0]) < 0 || comparePos(pos, sel[1]) > 0) dispatch({ type: 'caret', pos, extend: false })
@@ -255,7 +269,7 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
       onContextMenu={onMenu} onMouseDown={(e) => { if (e.button === 2) e.preventDefault() }}>
       <div className="print-root mx-auto flex w-fit flex-col gap-12" style={{ zoom: printing ? 1 : zoom, cursor: s.mode === 'border' ? 'crosshair' : 'text', touchAction: s.mode === 'border' ? 'none' : undefined }} data-pages>
         {Array.from({ length: pageCount }, (_, i) => (
-          <Page key={i} doc={view.doc} page={i} g={g} active={printing || visible.has(i) || i === caretPage} showGrid={showGrid}
+          <Page key={i} doc={view.doc} page={i} g={g} active={printing || visible.has(i) || i === caretPage} showGrid={showGrid} selectedBox={s.box}
             highlights={highlights.get(i) ?? NONE} current={i === caretPage ? current : null}
             overlay={i === caretPage || frames[border.preview?.frame ?? -1]?.page === i ? overlay : undefined} />
         ))}

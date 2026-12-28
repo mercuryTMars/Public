@@ -15,6 +15,22 @@ export interface Cell {
   sizePt?: number
 }
 
+/**
+ * 本文を入れる枠。段落に付いて動き、本文は枠をよけて流れる。
+ * 位置と大きさは文字の進む方向で持つので、縦書き・横書きを切り替えても変わらない。
+ */
+export interface Box {
+  /** 段落の何行目から始まるか（0から）。段落がそれより短ければ最後の行 */
+  line: number
+  /** 行の何マス目から始まるか（0から）。段に入りきらなければ手前へ寄せる */
+  slot: number
+  /** 行数と、1行のマス数 */
+  lines: number
+  chars: number
+  /** 外枠の線。null は線なし */
+  border: LineStyle | null
+}
+
 /** 段落。Enter で区切られる単位。行への分割は layout.ts が計算する */
 export interface Paragraph {
   cells: Cell[]
@@ -22,6 +38,8 @@ export interface Paragraph {
   span?: true
   /** この段落の文字の大きさ（pt）。無ければ文書の文字サイズ */
   sizePt?: number
+  /** この段落に付いた枠。無ければ持たない */
+  boxes?: Box[]
 }
 
 export type WritingMode = 'horizontal' | 'vertical'
@@ -47,7 +65,7 @@ export interface DocSettings {
 
 export interface JDoc {
   format: 'jdoc'
-  version: 5
+  version: 6
   settings: DocSettings
   paragraphs: Paragraph[]
 }
@@ -100,7 +118,7 @@ export const B4_PRINT_SETTINGS = {
 
 export const newDoc = (settings: DocSettings = DEFAULT_SETTINGS): JDoc => ({
   format: 'jdoc',
-  version: 5,
+  version: 6,
   settings,
   paragraphs: [{ cells: [] }],
 })

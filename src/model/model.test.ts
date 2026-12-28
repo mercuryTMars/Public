@@ -2,13 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { deserialize, serialize } from '../io/format'
 import { annotationTarget, initialState, reducer } from '../state/editor'
 import { collectEdges, mergeEdges, setEdge, setRect, setWritingMode } from './borders'
-import { backspace, cellsToText, countChars, deleteForward, deleteRange, enter, insertText, mapRange, setCharSize, setSize, setSpan, textToCells } from './edit'
+import { addBox, backspace, cellsToText, countChars, deleteForward, deleteRange, enter, insertText, mapRange, setCharSize, setSize, setSpan, textToCells } from './edit'
 import { frameToPos, getLayout, posToVisual, visualToPos } from './layout'
 import { combine, combinedAt, separate } from './combine'
 import { groupRange, groupRubyAt } from './ruby'
 import { scaleOf } from './scale'
 import { splitChars } from './text'
-import { B4_PRINT_SETTINGS, DEFAULT_SETTINGS, KANBUN_SETTINGS, newDoc, type JDoc } from './types'
+import { B4_PRINT_SETTINGS, DEFAULT_SETTINGS, KANBUN_SETTINGS, newDoc, type Box, type JDoc } from './types'
 
 const make = (text: string, over: Partial<JDoc['settings']> = {}) =>
   insertText(newDoc({ ...DEFAULT_SETTINGS, charsPerLine: 5, linesPerPage: 5, ...over }), { p: 0, o: 0 }, text, false).doc
@@ -153,7 +153,7 @@ describe('保存形式', () => {
   })
   it('不正なファイルを拒否する', () => {
     const base = JSON.parse(serialize(make('あ')))
-    for (const bad of ['x', '{}', { ...base, version: 6 }, { ...base, paragraphs: [] },
+    for (const bad of ['x', '{}', { ...base, version: 7 }, { ...base, paragraphs: [] },
       { ...base, paragraphs: [{ cells: ['あい'] }] }, { ...base, paragraphs: [{ cells: [{ char: 'あ', borders: { top: 'x' } }] }] },
       { ...base, settings: { ...base.settings, charsPerLine: 0 } }])
       expect(() => deserialize(typeof bad === 'string' ? bad : JSON.stringify(bad))).toThrow()
@@ -235,7 +235,7 @@ describe('二段組', () => {
   it('版1の文書は1段組として開く', () => {
     const { columns: _c, columnGapMm: _g, columnRule: _r, ...settings } = DEFAULT_SETTINGS
     const d = deserialize(JSON.stringify({ format: 'jdoc', version: 1, settings, paragraphs: [{ cells: ['あ'] }] }))
-    expect([d.version, d.settings.columns, getLayout(d).pageCount]).toEqual([5, 1, 1])
+    expect([d.version, d.settings.columns, getLayout(d).pageCount]).toEqual([6, 1, 1])
   })
 })
 
@@ -445,5 +445,94 @@ describe('文字ごとの大きさ', () => {
     s = reducer({ ...s, anchor: at(1), caret: at(2) }, { type: 'charSize', sizePt: 21 })
     expect([s.anchor, s.caret]).toEqual([null, at(2)])
     expect(text(reducer(s, { type: 'enter' }).doc)).toBe('あ大\nい')
+  })
+})
+
+describe('本文を入れる枠', () => {
+  const box = (over: Partial<Box> = {}): Box => ({ line: 0, slot: 3, lines: 2, chars: 2, border: 'solid', ...over })
+  const KANA = 'あいうえおかきくけこさしすせそ'
+  const slotsOf = (d: JDoc) => getLayout(d).lines.map((l) => l.slots.slice(l.start, l.end))
+  const at = (d: JDoc) => getLayout(d).boxes.map((b) => [b.frame, b.local, b.slot])
+
+  it('本文が枠の手前で折り返し、枠の後ろは元の幅に戻る', () => {
+    const d = addBox(make(KANA), 0, box())
+    expect(rows(d)).toEqual(['あいう', 'えおか', 'きくけこさ', 'しすせそ'])
+    expect(text(d)).toBe(KANA)
+  })
+  it('枠が行の途中にあれば、続きは同じ行の枠の後ろから入る', () => {
+    const d = addBox(make(KANA), 0, box({ slot: 2, chars: 1, lines: 1 }))
+    expect(rows(d)[0]).toBe('あいうえ')
+    expect(slotsOf(d)[0]).toEqual([0, 1, 3, 4])
+    expect(posToVisual(d, { p: 0, o: 2 })).toEqual({ line: 0, unit: 6 })
+  })
+  it('枠の後ろの先頭にも行頭禁則が働く', () => {
+    const d = addBox(make('あい。う'), 0, box({ slot: 2, chars: 1, lines: 1 }))
+    expect(slotsOf(d)[0]).toEqual([0, 3, 4])
+  })
+  it('次の段落も枠をよけ、枠は前に足した行と一緒に動く', () => {
+    const d = addBox(make('あ\nいうえお'), 0, box({ slot: 0 }))
+    expect(rows(d)).toEqual(['あ', 'いうえ', 'お'])
+    expect(slotsOf(d)[1]).toEqual([2, 3, 4])
+    expect(at(insertText(d, { p: 0, o: 0 }, '\n', false).doc)).toEqual([[0, 1, 0]])
+  })
+  it('行いっぱいの枠では本文が枠の後ろの行へ移る', () => {
+    const d = addBox(make('あ'), 0, box({ slot: 0, chars: 5 }))
+    expect(getLayout(d).lines.map((l) => l.local)).toEqual([2])
+    expect(frameToPos(d, 0, 0, 4)).toEqual({ p: 0, o: 1 })
+  })
+  it('段の残りに入らなければ次のページへ送り、重なる枠は後ろへずらす', () => {
+    expect(at(addBox(make('一\n二\n三\n四\n五'), 4, box()))).toEqual([[1, 0, 3]])
+    expect(at(addBox(addBox(make('あ'), 0, box()), 0, box({ slot: 2 })))).toEqual([[0, 0, 3], [0, 2, 2]])
+  })
+  it('用紙より大きい枠や大きい文字でも止まらない', () => {
+    const big = addBox(make(KANA), 0, box({ line: 99, slot: 99, lines: 99, chars: 99 }))
+    expect(rows(big).join('')).toBe(KANA)
+    expect(getLayout(big).boxes[0]).toMatchObject({ slot: 0, lines: 5, chars: 5 })
+    const d = setSize(addBox(make(KANA), 0, box({ slot: 1, chars: 3, lines: 5 })), { p: 0, o: 0 }, { p: 0, o: 0 }, 72)
+    expect(rows(d).join('')).toBe(KANA)
+  })
+  it('段落が短くなると最後の行に付き、改行と結合では1つのまま近くの本文に付く', () => {
+    const d = addBox(make(KANA), 0, box({ line: 2, lines: 1 }))
+    expect(at(d)).toEqual([[0, 2, 3]])
+    expect(at(deleteRange(d, { p: 0, o: 3 }, { p: 0, o: 15 }, false).doc)).toEqual([[0, 0, 3]])
+    const split = enter(d, { p: 0, o: 5 }, false).doc
+    expect(split.paragraphs.map((p) => p.boxes?.map((b) => b.line))).toEqual([undefined, [1]])
+    const joined = backspace(split, { p: 1, o: 0 }, false).doc
+    expect(joined).toEqual(d)
+    expect(enter(d, { p: 0, o: 15 }, false).doc.paragraphs.map((p) => p.boxes?.length)).toEqual([1, undefined])
+  })
+  it('段抜きの行にも置け、縦横の切替で文字との関係が変わらない', () => {
+    const d = addBox(setSpan(make('題\n一', { columns: 2 }), { p: 0, o: 0 }, { p: 0, o: 0 }, true), 0, box({ slot: 8 }))
+    expect(getLayout(d).frames.map((f) => f.capacity)).toEqual([2, 3, 3])
+    const v = setWritingMode(d, 'vertical')
+    expect(at(v)).toEqual(at(d))
+    expect(collectEdges(v, 0)).toHaveLength(8)
+  })
+  it('枠の中には罫線を引けず、外枠の線を描く。枠のそばの罫線は引ける', () => {
+    const d = addBox(make('あ'), 0, box())
+    expect(edges(d)).toHaveLength(8)
+    expect(setEdge(d, 0, { dir: 'h', x: 3, y: 1 }, 'solid')).toBe(d)
+    expect(edges(setEdge(d, 0, { dir: 'h', x: 1, y: 4 }, 'solid'))).toContain('h1,4')
+    expect(at(setEdge(d, 0, { dir: 'h', x: 1, y: 4 }, 'solid'))).toEqual(at(d))
+  })
+  it('上書きでも、枠をはさんだ後ろの文字が動かない', () => {
+    const d = addBox(make(KANA), 0, box({ slot: 2, chars: 1, lines: 1 }))
+    expect(slotsOf(insertText(d, { p: 0, o: 1 }, '一二', true).doc)).toEqual(slotsOf(d))
+  })
+  it('挿入・選択・削除を1回ずつ元に戻せる', () => {
+    const typed = reducer(initialState(), { type: 'insert', parts: textToCells('あ') })
+    const { line: _, ...rest } = box()
+    const added = reducer(typed, { type: 'addBox', box: rest })
+    expect(added.box).toEqual({ p: 0, i: 0 })
+    const removed = reducer(added, { type: 'backspace' })
+    expect(removed.doc).toEqual(typed.doc)
+    expect(reducer(removed, { type: 'undo' }).doc).toBe(added.doc)
+    expect(reducer(added, { type: 'undo' }).doc).toBe(typed.doc)
+  })
+  it('保存で往復し、不正な枠は拒否する', () => {
+    const d = addBox(addBox(make('あ'), 0, box()), 0, box({ border: null }))
+    expect(deserialize(serialize(d))).toEqual(d)
+    const bad = (over: object) => JSON.stringify({ ...JSON.parse(serialize(d)), paragraphs: [{ cells: [], boxes: [{ ...box(), ...over }] }] })
+    for (const over of [{ lines: 0 }, { slot: -1 }, { chars: 1.5 }, { border: 'x' }]) expect(() => deserialize(bad(over))).toThrow()
   })
 })

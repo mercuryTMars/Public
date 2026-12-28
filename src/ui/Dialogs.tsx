@@ -2,10 +2,11 @@ import { useEffect, useRef, useState, type Dispatch, type FormEvent, type ReactN
 import { fitWarning, geometry } from '../editor/geometry'
 import { LIMITS } from '../io/format'
 import { countChars, sliceRange } from '../model/edit'
-import { getLayout } from '../model/layout'
+import { STYLE_NAMES } from '../commands/commands'
+import { getLayout, posToVisual } from '../model/layout'
 import { groupRange, MAX_GROUP } from '../model/ruby'
 import { isHalf } from '../model/text'
-import type { DocSettings, Pos } from '../model/types'
+import type { DocSettings, LineStyle, Pos } from '../model/types'
 import { annotationTarget, type Action, type EditorState } from '../state/editor'
 
 function Modal({ title, onClose, onSubmit, submitLabel = 'OK', disabled, children }: {
@@ -156,6 +157,48 @@ export function SettingsDialog({ s, dispatch, onClose }: Props) {
         {valid && `文字送り ${(g.pitch * 0.75).toFixed(1)}pt ／ 行送り ${(g.leading * 0.75).toFixed(1)}pt`}
       </p>
       {warning && <p role="alert" className="mt-1 w-96 border border-amber-600 bg-amber-50 p-1.5 text-xs text-amber-900">{warning}</p>}
+    </Modal>
+  )
+}
+
+export function BoxDialog({ s, dispatch, onClose }: Props) {
+  const { lines, frames } = getLayout(s.doc)
+  const vis = posToVisual(s.doc, s.caret)
+  const max = { lines: s.doc.settings.linesPerPage, chars: frames[lines[vis.line].frame].chars }
+  const [size, setSize] = useState({ lines: Math.min(5, max.lines), chars: Math.min(10, max.chars) })
+  const [place, setPlace] = useState('end')
+  const [border, setBorder] = useState<LineStyle | null>('solid')
+  const ok = (n: number, to: number) => Number.isInteger(n) && n >= 1 && n <= to
+  const valid = ok(size.lines, max.lines) && ok(size.chars, max.chars)
+  const submit = () => {
+    const room = max.chars - size.chars
+    const slot = { start: 0, middle: room >> 1, end: room, caret: Math.min(room, vis.unit >> 1) }[place]!
+    dispatch({ type: 'addBox', box: { ...size, slot, border } })
+  }
+  const num = (label: string, k: 'lines' | 'chars') => (
+    <label className="text-xs">{label}（1〜{max[k]}）
+      <input type="number" className="field mt-0.5" value={Number.isNaN(size[k]) ? '' : size[k]} min={1} max={max[k]} autoFocus={k === 'chars'}
+        onChange={(e) => setSize({ ...size, [k]: e.target.valueAsNumber })} />
+    </label>
+  )
+  return (
+    <Modal title="枠を挿入" onClose={onClose} disabled={!valid} onSubmit={submit}>
+      <div className="grid w-80 grid-cols-2 gap-3">
+        {num('1行の文字数', 'chars')}
+        {num('行数', 'lines')}
+        <label className="text-xs">行の中の位置
+          <select className="field mt-0.5" value={place} onChange={(e) => setPlace(e.target.value)}>
+            <option value="start">行の先頭</option><option value="middle">行の中央</option><option value="end">行の末尾</option><option value="caret">カーソルの位置</option>
+          </select>
+        </label>
+        <label className="text-xs">外枠の線
+          <select className="field mt-0.5" value={border ?? ''} onChange={(e) => setBorder((e.target.value || null) as LineStyle | null)}>
+            <option value="">なし</option>
+            {(Object.keys(STYLE_NAMES) as LineStyle[]).map((k) => <option key={k} value={k}>{STYLE_NAMES[k]}</option>)}
+          </select>
+        </label>
+      </div>
+      <p className="mt-3 w-80 text-xs text-stone-600">カーソルのある行から始まり、その段落と一緒に動きます。本文は枠をよけて流れます。段の残りに入らないときは、次の段へ送ります。</p>
     </Modal>
   )
 }

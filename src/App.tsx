@@ -11,7 +11,7 @@ import { cellsToText, sliceRange, textToCells } from './model/edit'
 import { getLayout, posToVisual } from './model/layout'
 import { newDoc, type Cell } from './model/types'
 import { annotationTarget, initialState, reducer, selectionOf, type Move } from './state/editor'
-import { CountDialog, RubyDialog, SettingsDialog, ShortcutsDialog } from './ui/Dialogs'
+import { BoxDialog, CountDialog, RubyDialog, SettingsDialog, ShortcutsDialog } from './ui/Dialogs'
 import { ContextMenu } from './ui/ContextMenu'
 import { MenuBar } from './ui/MenuBar'
 import { Palette } from './ui/Palette'
@@ -21,7 +21,7 @@ import { Toolbar } from './ui/Toolbar'
 const APP_NAME = '文テキ'
 const UNTITLED = '無題.jdoc'
 const MENU_KEYS = ['KeyF', 'KeyE', 'KeyV', 'KeyI', 'KeyO', 'KeyK', 'KeyT']
-const DIALOGS = { ruby: RubyDialog, settings: SettingsDialog, count: CountDialog, shortcuts: ShortcutsDialog }
+const DIALOGS = { ruby: RubyDialog, box: BoxDialog, settings: SettingsDialog, count: CountDialog, shortcuts: ShortcutsDialog }
 
 const MOVES: Record<'horizontal' | 'vertical', Record<string, Move>> = {
   horizontal: { ArrowRight: 'nextChar', ArrowLeft: 'prevChar', ArrowDown: 'nextLine', ArrowUp: 'prevLine' },
@@ -272,7 +272,7 @@ export function App() {
     if (e.key === 'Escape') {
       e.preventDefault()
       if (s.mode === 'border') dispatch({ type: 'ui', patch: { mode: 'text' } })
-      else if (inBody && sel) dispatch({ type: 'caret', pos: s.caret, extend: false })
+      else if (inBody && (sel || s.box)) dispatch({ type: 'caret', pos: s.caret, extend: false })
       refocus()
       return
     }
