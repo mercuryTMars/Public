@@ -12,7 +12,7 @@ import { cellsToText, sliceRange, textToCells } from './model/edit'
 import { getLayout, posToVisual } from './model/layout'
 import { allParagraphs, newDoc, type Cell } from './model/types'
 import { annotationTarget, focusOf, initialState, reducer, selectionOf, type Move } from './state/editor'
-import { BoxDialog, CountDialog, RubyDialog, SettingsDialog, ShortcutsDialog } from './ui/Dialogs'
+import { BoxDialog, BoxEditDialog, CountDialog, RubyDialog, SettingsDialog, ShortcutsDialog } from './ui/Dialogs'
 import { ContextMenu } from './ui/ContextMenu'
 import { MenuBar } from './ui/MenuBar'
 import { Palette } from './ui/Palette'
@@ -22,7 +22,7 @@ import { Toolbar } from './ui/Toolbar'
 const APP_NAME = '文テキ'
 const UNTITLED = '無題.jdoc'
 const MENU_KEYS = ['KeyF', 'KeyE', 'KeyV', 'KeyI', 'KeyO', 'KeyK', 'KeyT']
-const DIALOGS = { ruby: RubyDialog, box: BoxDialog, settings: SettingsDialog, count: CountDialog, shortcuts: ShortcutsDialog }
+const DIALOGS = { ruby: RubyDialog, box: BoxDialog, boxEdit: BoxEditDialog, settings: SettingsDialog, count: CountDialog, shortcuts: ShortcutsDialog }
 
 const MOVES: Record<'horizontal' | 'vertical', Record<string, Move>> = {
   horizontal: { ArrowRight: 'nextChar', ArrowLeft: 'prevChar', ArrowDown: 'nextLine', ArrowUp: 'prevLine' },
@@ -291,6 +291,8 @@ export function App() {
     const move = MOVES[s.doc.settings.writingMode][e.key] ?? COMMON_MOVES[e.key]
     if (move) {
       e.preventDefault()
+      // 枠を選んでいるときは、矢印で枠を動かし、Shift+矢印で大きさを変える
+      if (s.mode === 'text' && s.box && e.key.startsWith('Arrow')) return dispatch({ type: 'nudgeBox', move, resize: e.shiftKey })
       if (s.mode === 'text') dispatch({ type: 'move', move, extend: e.shiftKey })
       return
     }

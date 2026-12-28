@@ -9,7 +9,7 @@ import { sliceRange } from '../model/edit'
 import { B4_PRINT_SETTINGS, KANBUN_SETTINGS, type DocSettings, type LineStyle } from '../model/types'
 import { focusOf, selectionOf, type Action, type EditorState } from '../state/editor'
 
-export type DialogName = 'settings' | 'ruby' | 'box' | 'count' | 'shortcuts'
+export type DialogName = 'settings' | 'ruby' | 'box' | 'boxEdit' | 'count' | 'shortcuts'
 export type PaletteTab = 'border' | 'kanbun' | 'style'
 
 export interface Command {
@@ -101,9 +101,10 @@ export function buildCommands(c: CommandContext) {
     },
 
     textBox: { label: '枠を挿入...', enabled: !borderMode && !s.inside, run: () => c.openDialog('box') },
+    textBoxEdit: { label: '枠の設定（大きさ・線）...', enabled: !!at, run: () => c.openDialog('boxEdit') },
     textBoxPad: {
       label: '枠の線と文字の間を空ける', enabled: !!at, checked: !!at && s.doc.paragraphs[at.p].boxes![at.i].pad === true,
-      run: () => dispatch({ type: 'padBox' }),
+      run: () => dispatch({ type: 'editBox', patch: { pad: !s.doc.paragraphs[at!.p].boxes![at!.i].pad } }),
     },
     textBoxRemove: { label: '枠を削除', enabled: !!at, run: () => dispatch({ type: 'removeBox' }) },
 
@@ -179,7 +180,7 @@ export const buildMenus = (c: Commands): Menu[] => [
   { title: 'ファイル', key: 'F', items: [c.new, c.open, null, c.save, c.saveAs, null, c.print] },
   { title: '編集', key: 'E', items: [c.undo, c.redo, null, c.cut, c.copy, c.paste, c.selectAll, null, c.overwrite] },
   { title: '表示', key: 'V', items: [c.grid, c.palette, null, ...c.zoom] },
-  { title: '挿入', key: 'I', items: [c.ruby, c.kanbun, null, c.combine, null, c.textBox, c.textBoxPad, c.textBoxRemove] },
+  { title: '挿入', key: 'I', items: [c.ruby, c.kanbun, null, c.combine, null, c.textBox, c.textBoxEdit, c.textBoxPad, c.textBoxRemove] },
   { title: '書式', key: 'O', items: [c.direction, c.settings, c.kinsoku, null, c.columns, c.span, null, c.charSize, c.charSizeReset, c.lineSize, c.lineSizeReset, null, c.kanbunStyle, c.b4Style, null, c.mincho, c.gothic, c.kyokasho, null, c.docStyle] },
   { title: '罫線', key: 'K', items: [c.border, null, c.pen, c.box, c.eraser, null, ...c.styles, null, c.frame, c.frameGrid, c.frameClear] },
   { title: 'ツール', key: 'T', items: [c.count, c.shortcuts] },
@@ -187,7 +188,7 @@ export const buildMenus = (c: Commands): Menu[] => [
 
 /** 本文を右クリックしたときのメニュー */
 export const buildContextMenu = (c: Commands): Menu['items'] => [
-  c.cut, c.copy, c.paste, null, c.selectAll, null, c.ruby, c.kanbun, c.combine, c.charSize, null, c.frame, c.frameClear, null, c.textBox, c.textBoxPad, c.textBoxRemove,
+  c.cut, c.copy, c.paste, null, c.selectAll, null, c.ruby, c.kanbun, c.combine, c.charSize, null, c.frame, c.frameClear, null, c.textBox, c.textBoxEdit, c.textBoxPad, c.textBoxRemove,
 ]
 
 /** Ctrl との組み合わせ */

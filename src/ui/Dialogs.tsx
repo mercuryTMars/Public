@@ -3,6 +3,7 @@ import { fitWarning, geometry } from '../editor/geometry'
 import { LIMITS } from '../io/format'
 import { countChars, sliceRange } from '../model/edit'
 import { STYLE_NAMES } from '../commands/commands'
+import { placedBox } from '../model/box'
 import { getLayout, posToVisual } from '../model/layout'
 import { groupRange, MAX_GROUP } from '../model/ruby'
 import { isHalf } from '../model/text'
@@ -162,49 +163,74 @@ export function SettingsDialog({ s, dispatch, onClose }: Props) {
   )
 }
 
-export function BoxDialog({ s, dispatch, onClose }: Props) {
-  const { lines, frames } = getLayout(s.doc)
-  const vis = posToVisual(s.doc, s.caret)
-  const [pad, setPad] = useState(true)
-  const extra = pad ? 1 : 0
-  const max = { lines: s.doc.settings.linesPerPage - extra, chars: frames[lines[vis.line].frame].chars - extra }
-  const [size, setSize] = useState({ lines: Math.min(5, max.lines), chars: Math.min(10, max.chars) })
-  const [place, setPlace] = useState('end')
-  const [border, setBorder] = useState<LineStyle | null>('solid')
-  const ok = (n: number, to: number) => Number.isInteger(n) && n >= 1 && n <= to
-  const valid = ok(size.lines, max.lines) && ok(size.chars, max.chars)
-  const submit = () => {
-    const room = max.chars - size.chars
-    const slot = { start: 0, middle: room >> 1, end: room, caret: Math.min(room, vis.unit >> 1) }[place]!
-    dispatch({ type: 'addBox', box: { ...size, slot, border, ...(pad && { pad }) } })
-  }
+interface BoxForm { lines: number; chars: number; border: LineStyle | null; pad: boolean }
+
+/** 枠の大きさ・線・余白の入力欄。space は、枠を置ける行数と文字数 */
+function BoxFields({ v, set, space, children }: { v: BoxForm; set: (patch: Partial<BoxForm>) => void; space: { lines: number; chars: number }; children?: ReactNode }) {
+  const extra = v.pad ? 1 : 0
   const num = (label: string, k: 'lines' | 'chars') => (
-    <label className="text-xs">{label}（1〜{max[k]}）
-      <input type="number" className="field mt-0.5" value={Number.isNaN(size[k]) ? '' : size[k]} min={1} max={max[k]} autoFocus={k === 'chars'}
-        onChange={(e) => setSize({ ...size, [k]: e.target.valueAsNumber })} />
+    <label className="text-xs">{label}（1〜{space[k] - extra}）
+      <input type="number" className="field mt-0.5" value={Number.isNaN(v[k]) ? '' : v[k]} min={1} max={space[k] - extra} autoFocus={k === 'chars'}
+        onChange={(e) => set({ [k]: e.target.valueAsNumber })} />
     </label>
   )
   return (
-    <Modal title="枠を挿入" onClose={onClose} disabled={!valid} onSubmit={submit}>
-      <div className="grid w-80 grid-cols-2 gap-3">
-        {num('1行の文字数', 'chars')}
-        {num('行数', 'lines')}
+    <div className="grid w-80 grid-cols-2 gap-3">
+      {num('1行の文字数', 'chars')}
+      {num('行数', 'lines')}
+      {children}
+      <label className="text-xs">外枠の線
+        <select className="field mt-0.5" value={v.border ?? ''} onChange={(e) => set({ border: (e.target.value || null) as LineStyle | null })}>
+          <option value="">なし</option>
+          {(Object.keys(STYLE_NAMES) as LineStyle[]).map((k) => <option key={k} value={k}>{STYLE_NAMES[k]}</option>)}
+        </select>
+      </label>
+      <label className="col-span-2 flex items-center gap-1.5 text-xs">
+        <input type="checkbox" checked={v.pad} onChange={(e) => set({ pad: e.target.checked })} />線と文字の間を空ける（四方に半マス）
+      </label>
+    </div>
+  )
+}
+
+const boxFits = (v: BoxForm, space: { lines: number; chars: number }) =>
+  (['lines', 'chars'] as const).every((k) => Number.isInteger(v[k]) && v[k] >= 1 && v[k] <= space[k] - (v.pad ? 1 : 0))
+
+export function BoxDialog({ s, dispatch, onClose }: Props) {
+  const { lines, frames } = getLayout(s.doc)
+  const vis = posToVisual(s.doc, s.caret)
+  const space = { lines: s.doc.settings.linesPerPage, chars: frames[lines[vis.line].frame].chars }
+  const [v, setV] = useState<BoxForm>({ lines: Math.min(5, space.lines - 1), chars: Math.min(10, space.chars - 1), border: 'solid', pad: true })
+  const [place, setPlace] = useState('end')
+  const submit = () => {
+    const { pad, ...rest } = v
+    const room = space.chars - v.chars - (pad ? 1 : 0)
+    const slot = { start: 0, middle: room >> 1, end: room, caret: Math.min(room, vis.unit >> 1) }[place]!
+    dispatch({ type: 'addBox', box: { ...rest, slot, ...(pad && { pad }) } })
+  }
+  return (
+    <Modal title="枠を挿入" onClose={onClose} disabled={!boxFits(v, space)} onSubmit={submit}>
+      <BoxFields v={v} set={(patch) => setV({ ...v, ...patch })} space={space}>
         <label className="text-xs">行の中の位置
           <select className="field mt-0.5" value={place} onChange={(e) => setPlace(e.target.value)}>
             <option value="start">行の先頭</option><option value="middle">行の中央</option><option value="end">行の末尾</option><option value="caret">カーソルの位置</option>
           </select>
         </label>
-        <label className="text-xs">外枠の線
-          <select className="field mt-0.5" value={border ?? ''} onChange={(e) => setBorder((e.target.value || null) as LineStyle | null)}>
-            <option value="">なし</option>
-            {(Object.keys(STYLE_NAMES) as LineStyle[]).map((k) => <option key={k} value={k}>{STYLE_NAMES[k]}</option>)}
-          </select>
-        </label>
-        <label className="col-span-2 flex items-center gap-1.5 text-xs">
-          <input type="checkbox" checked={pad} onChange={(e) => setPad(e.target.checked)} />線と文字の間を空ける（四方に半マス）
-        </label>
-      </div>
+      </BoxFields>
       <p className="mt-3 w-80 text-xs text-stone-600">カーソルのある行から始まり、その段落と一緒に動きます。本文は枠をよけて流れます。段の残りに入らないときは、次の段へ送ります。</p>
+    </Modal>
+  )
+}
+
+export function BoxEditDialog({ s, dispatch, onClose }: Props) {
+  const at = (s.inside ?? s.box)!
+  const { lines, chars, border, pad } = s.doc.paragraphs[at.p].boxes![at.i]
+  const placed = placedBox(s.doc, at)!
+  const space = { lines: s.doc.settings.linesPerPage, chars: getLayout(s.doc).frames[placed.frame].chars }
+  const [v, setV] = useState<BoxForm>({ lines: Math.min(lines, placed.lines - placed.pad), chars: Math.min(chars, placed.chars - placed.pad), border, pad: !!pad })
+  return (
+    <Modal title="枠の設定" onClose={onClose} disabled={!boxFits(v, space)} onSubmit={() => dispatch({ type: 'editBox', patch: v })}>
+      <BoxFields v={v} set={(patch) => setV({ ...v, ...patch })} space={space} />
+      <p className="mt-3 w-80 text-xs text-stone-600">小さくしても中の文字は消えません。入りきらない文字は「あふれ」と表示します。</p>
     </Modal>
   )
 }
@@ -228,7 +254,7 @@ const KEYS: [string, string][] = [
   ['Ctrl+S', '上書き保存'], ['Ctrl+O', '開く'], ['Ctrl+P', '印刷'], ['Ctrl+Z / Ctrl+Y', '元に戻す / やり直し'],
   ['Ctrl+X / C / V', '切り取り / コピー / 貼り付け'], ['Ctrl+A', 'すべて選択'], ['Ctrl+K', '罫線モードの切替'],
   ['Ctrl+R', 'ルビの入力'], ['Ctrl+I / Insert', '上書き入力モードの切替'], ['Esc', '罫線モードの解除・本文へ戻る'],
-  ['矢印（縦書き）', '↓ 次の文字　↑ 前の文字　← 次の行　→ 前の行'], ['Shift+矢印', '範囲選択'], ['Home / End', '行頭 / 行末'], ['Alt+F など', 'メニューを開く'],
+  ['矢印（縦書き）', '↓ 次の文字　↑ 前の文字　← 次の行　→ 前の行'], ['Shift+矢印', '範囲選択'], ['枠を選んで矢印', '枠の移動（Shift+矢印で大きさの変更）'], ['Home / End', '行頭 / 行末'], ['Alt+F など', 'メニューを開く'],
 ]
 
 export function ShortcutsDialog({ onClose }: Props) {

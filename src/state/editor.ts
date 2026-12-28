@@ -1,5 +1,5 @@
 import { setEdge, setRect, setWritingMode, type Edge, type Rect } from '../model/borders'
-import { boxDoc, placedBox, putBox, sameBox, togglePad, type BoxRef } from '../model/box'
+import { boxDoc, editBox, moveBox, placedBox, putBox, sameBox, type BoxPatch, type BoxPlace, type BoxRef } from '../model/box'
 import { combine, combinedAt, separate } from '../model/combine'
 import {
   addBox, backspace, deleteForward, deleteRange, enter, insertCells, lineOf, mapRange, order, removeBox, setCharSize, setSize, setSpan, type EditResult,
@@ -50,7 +50,10 @@ export type Action =
   | { type: 'annotate'; at: Pos; values: Annotation[]; tag?: string }
   | { type: 'addBox'; box: Omit<Box, 'line' | 'paragraphs'> }
   | { type: 'selectBox'; at: BoxRef }
-  | { type: 'removeBox' | 'padBox' }
+  | { type: 'removeBox' }
+  | { type: 'editBox'; patch: BoxPatch }
+  | { type: 'moveBox'; to: BoxPlace }
+  | { type: 'nudgeBox'; move: Move; resize: boolean }
   | { type: 'strokeStart' | 'strokeEnd' }
   | { type: 'span'; on: boolean }
   | { type: 'size' | 'charSize'; sizePt: number | null }
@@ -158,6 +161,30 @@ export function enterBox(s: EditorState, at: BoxRef): EditorState {
   const { paragraphs } = s.doc.paragraphs[at.p].boxes![at.i]
   const p = paragraphs.length - 1
   return { ...s, inside: at, box: null, caret: { p, o: paragraphs[p].cells.length }, anchor: null, goal: null, tag: null }
+}
+
+/** 枠の始まりから段の終わりまでの行数。段抜きの段は、ページの終わりまで広がる */
+export function roomBelow(doc: JDoc, b: { frame: number; local: number }): number {
+  const f = getLayout(doc).frames[b.frame]
+  return (f.tier === 'full' ? doc.settings.linesPerPage : f.capacity) - b.local
+}
+
+/** 選んでいる枠（中を編集しているときはその枠）の大きさ・線・余白を変える */
+function changeBox(s: EditorState, patch: BoxPatch, tag: string | null = null): EditorState {
+  const at = s.inside ?? s.box
+  if (!at) return s
+  const now = s.doc.paragraphs[at.p].boxes![at.i]
+  if ((Object.keys(patch) as (keyof BoxPatch)[]).every((k) => (k === 'pad' ? !!now.pad === !!patch.pad : now[k] === patch[k]))) return s
+  return { ...commit(s, { doc: editBox(s.doc, at, patch), pos: s.caret }, tag, s.anchor), box: s.box }
+}
+
+/** 選んでいる枠を移し、選んだままにする */
+function shiftBox(s: EditorState, to: BoxPlace, tag: string | null = null): EditorState {
+  const b = s.box && placedBox(s.doc, s.box)
+  if (!b || (b.frame === to.frame && b.local === to.local && b.slot === to.slot)) return s
+  const r = moveBox(s.doc, b, to)
+  const next = commit(s, { doc: r.doc, pos: { p: 0, o: 0 } }, tag)
+  return { ...reduce(next, { type: 'selectBox', at: r.at }), tag: next.tag }
 }
 
 /** 枠の中にカーソルがあるとき、枠の中身に対して行う操作 */
@@ -278,9 +305,25 @@ function reduce(s: EditorState, a: Action): EditorState {
       for (let n = 0; n < box.line && !lines[l].isLast; n++) l++
       return { ...s, caret: { p, o: lines[l].start }, anchor: null, box: a.at, inside: null, goal: null, tag: null }
     }
-    case 'padBox': {
-      const at = s.inside ?? s.box
-      return at ? { ...commit(s, { doc: togglePad(s.doc, at), pos: s.caret }, null, s.anchor), box: s.box } : s
+    case 'editBox':
+      return changeBox(s, a.patch)
+    case 'moveBox':
+      return shiftBox(s, a.to)
+    case 'nudgeBox': {
+      const b = s.box && placedBox(s.doc, s.box)
+      if (!b) return s
+      const across = { nextLine: 1, prevLine: -1 }[a.move as string] ?? 0
+      const along = { nextChar: 1, prevChar: -1 }[a.move as string] ?? 0
+      const { chars } = getLayout(s.doc).frames[b.frame]
+      const room = roomBelow(s.doc, b)
+      if (!a.resize) {
+        const to = { frame: b.frame, local: b.local + across, slot: b.slot + along }
+        if (to.local < 0 || to.slot < 0 || to.slot + b.chars > chars || (across > 0 && b.lines >= room)) return s
+        return shiftBox(s, to, 'nudgeBox')
+      }
+      const [lines, wide] = [b.lines + across, b.chars + along]
+      if (lines <= b.pad || wide <= b.pad || (across > 0 && lines > room) || b.slot + wide > chars) return s
+      return changeBox(s, { slot: b.slot, lines: lines - b.pad, chars: wide - b.pad }, 'sizeBox')
     }
     case 'removeBox':
       if (s.inside) return reduce(reduce(s, { type: 'selectBox', at: s.inside }), a)

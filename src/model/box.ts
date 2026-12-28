@@ -1,9 +1,13 @@
+import { ensureLine } from './borders'
+import { addBox, removeBox } from './edit'
 import { getLayout, type PlacedBox } from './layout'
 import { gridPt, paperMm, PT_PER_MM } from './scale'
 import type { Box, DocSettings, JDoc, Paragraph } from './types'
 
 /** 段落 p に付いた i 番目の枠 */
 export interface BoxRef { p: number; i: number }
+
+export type BoxPatch = Partial<Pick<Box, 'slot' | 'lines' | 'chars' | 'border'>> & { pad?: boolean }
 
 export const sameBox = (a: BoxRef | null, b: BoxRef | null) => a === b || (!!a && !!b && a.p === b.p && a.i === b.i)
 
@@ -45,17 +49,39 @@ export const putBox = (doc: JDoc, { p, i }: BoxRef, paragraphs: Paragraph[]): JD
     (n === p ? { ...par, boxes: par.boxes!.map((b, k) => (k === i ? { ...b, paragraphs } : b)) } : par)),
 })
 
-/** 線と文字の間の余白を切り替える */
-export const togglePad = (doc: JDoc, { p, i }: BoxRef): JDoc => ({
-  ...doc,
-  paragraphs: doc.paragraphs.map((par, n) => (n !== p ? par : {
-    ...par, boxes: par.boxes!.map((b, k) => {
-      if (k !== i) return b
-      const { pad, ...rest } = b
-      return pad ? rest : { ...rest, pad: true as const }
-    }),
-  })),
-})
+/** 枠の大きさ・線・余白を変える */
+export function editBox(doc: JDoc, { p, i }: BoxRef, patch: BoxPatch): JDoc {
+  const change = (b: Box): Box => {
+    const { pad, ...rest } = { ...b, ...patch }
+    return pad ? { ...rest, pad: true } : rest
+  }
+  return {
+    ...doc,
+    paragraphs: doc.paragraphs.map((par, n) => (n !== p ? par : { ...par, boxes: par.boxes!.map((b, k) => (k === i ? change(b) : b)) })),
+  }
+}
+
+/** 段の中の行と桁 */
+export interface BoxPlace { frame: number; local: number; slot: number }
+
+/**
+ * 枠を別の場所へ移す。移した先の行の段落に付け直す。
+ * 文字のない場所へ移すときは、罫線と同じように、そこまで空の段落を補う。
+ */
+export function moveBox(doc: JDoc, at: BoxRef, { frame, local, slot }: BoxPlace): { doc: JDoc; at: BoxRef } {
+  const box = doc.paragraphs[at.p].boxes![at.i]
+  let rest = removeBox(doc, at.p, at.i)
+  // 枠を外すとページが減って、移す先の段が無くなることがある。そのときは最後の行に付ける
+  if (getLayout(rest).frames[frame]) rest = ensureLine(rest, frame, local)
+  const { lines, frames, firstLine } = getLayout(rest)
+  const f = frames[frame] as (typeof frames)[number] | undefined
+  const own = f ? lines.slice(f.first, f.first + f.n) : []
+  const k = own.findIndex((l) => l.local + l.rows > local)
+  const line = !f ? lines.length - 1 : k >= 0 ? f.first + k : Math.max(0, f.first + f.n - 1)
+  const { p } = lines[line]
+  const i = rest.paragraphs[p].boxes?.length ?? 0
+  return { doc: addBox(rest, p, { ...box, line: line - firstLine[p], slot }), at: { p, i } }
+}
 
 /** 枠に入りきらない文字の数。inner は boxDoc で取り出した文書 */
 export function overflowOf(inner: JDoc): number {

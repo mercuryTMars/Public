@@ -40,7 +40,7 @@ export const edgeOfSide = (x: number, y: number, side: Side): Edge => ({
 })
 
 /** 行が無い場所に空段落を補う。段抜きの前などでは、その手前に補う */
-function ensureLine(doc: JDoc, frame: number, local: number): JDoc {
+export function ensureLine(doc: JDoc, frame: number, local: number): JDoc {
   const { frames, lines, boxes } = getLayout(doc)
   const target = frames[frame]
   if (local < target.count) return doc

@@ -96,6 +96,20 @@ export interface LiveBox { at: BoxRef; doc: JDoc; frame: number; highlights: Hig
 
 const NO_HIGHLIGHTS: Highlight[] = []
 
+/** 大きさを変えるつまみ。枠の始まりの角は動かさないので、終わりの側の2辺と角に置く */
+function Handles({ vertical }: { vertical: boolean }) {
+  const side = vertical ? 'left' : 'right'
+  const corner = vertical ? 'cursor-nesw-resize' : 'cursor-nwse-resize'
+  const at = [
+    { kind: vertical ? 'chars' : 'lines', cls: 'cursor-ns-resize', style: { bottom: -7, left: 'calc(50% - 6px)' } },
+    { kind: vertical ? 'lines' : 'chars', cls: 'cursor-ew-resize', style: { [side]: -7, top: 'calc(50% - 6px)' } },
+    { kind: 'both', cls: corner, style: { [side]: -7, bottom: -7 } },
+  ]
+  return at.map(({ kind, cls, style }) => (
+    <div key={kind} data-handle={kind} className={`no-print absolute size-3 touch-none border border-white bg-sky-600 ${cls}`} style={style} />
+  ))
+}
+
 /** 本文を入れる枠。外枠の線は罫線と同じ SVG に引く。あふれた部分は、そこを編集している間だけ表示する */
 function BoxView({ g, box, doc, showGrid, selected, live }: {
   g: FrameGeometry; box: PlacedBox; doc: JDoc; showGrid: boolean; selected: boolean; live: LiveBox | null
@@ -108,12 +122,13 @@ function BoxView({ g, box, doc, showGrid, selected, live }: {
   const over = overflowOf(inner)
   const note = frame > 0 ? `続きを表示中 ${frame + 1}/${frames.length}` : over ? `あふれ ${over}字` : ''
   return (
-    <div className="absolute cursor-pointer" style={unitRect(g, box.local, box.slot * 2, (box.slot + box.chars) * 2, box.lines)} data-box={`${box.p}/${box.i}`}>
-      <div className={`no-print absolute inset-0 bg-white ${selected ? 'outline-2 outline-offset-2 outline-sky-600' : live ? 'outline outline-offset-2 outline-sky-400' : showGrid ? '' : 'outline outline-dotted outline-stone-300'}`} data-selected={selected || undefined} />
+    <div className="absolute cursor-move" style={unitRect(g, box.local, box.slot * 2, (box.slot + box.chars) * 2, box.lines)} data-box={`${box.p}/${box.i}`}>
+      <div className={`no-print absolute inset-0 touch-none bg-white ${selected ? 'outline-2 outline-offset-2 outline-sky-600' : live ? 'outline outline-offset-2 outline-sky-400' : showGrid ? '' : 'outline outline-dotted outline-stone-300'}`} data-selected={selected || undefined} />
       <div className="absolute cursor-text" style={{ left: (box.pad / 2) * g.cw, top: (box.pad / 2) * g.ch, width: fg.areaW, height: fg.areaH }} data-box-text={`${box.p}/${box.i}`} data-part={frame}>
         <FrameContent doc={inner} index={frame} g={fg} showGrid={showGrid} highlights={live?.highlights ?? NO_HIGHLIGHTS} />
         {live?.node}
       </div>
+      {selected && <Handles vertical={g.vertical} />}
       {note && (
         <div className="no-print pointer-events-none absolute right-0 bg-red-700 px-1 py-0.5 text-[10px] whitespace-nowrap text-white"
           style={{ top: '100%', writingMode: 'horizontal-tb', fontFamily: 'sans-serif' }} data-overflow>{note}</div>

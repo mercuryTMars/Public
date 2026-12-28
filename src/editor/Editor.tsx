@@ -8,9 +8,10 @@ import { textToCells } from '../model/edit'
 import { caretBlock, frameToPos, getLayout, lineEndUnit, posToVisual } from '../model/layout'
 import { comparePos, type JDoc, type Pos } from '../model/types'
 import { applyInsert, enterBox, focusOf, selectionOf, type Action, type EditorState } from '../state/editor'
-import { frameGeometry, geometry, ptToPx } from './geometry'
+import { frameGeometry, geometry, ptToPx, unitRect } from './geometry'
 import { Page, type Highlight, type LiveBox } from './Page'
 import { useBorderDrag } from './useBorderDrag'
+import { useBoxDrag, type BoxHandle } from './useBoxDrag'
 
 const NONE: Highlight[] = []
 
@@ -92,6 +93,7 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
   const { settings } = s.doc
   const g = useMemo(() => geometry(settings), [settings])
   const border = useBorderDrag(s, dispatch, g)
+  const boxDrag = useBoxDrag(s, dispatch)
 
   // 変換中の文字列は表示用の文書にだけ差し込む。s.doc は確定するまで変えない
   // 枠を選んだまま変換を始めたら、確定したときと同じく枠の中に表示する
@@ -160,17 +162,23 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
     caretEl.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [vis.line, vis.unit, settings, inside?.p, inside?.i])
 
-  /** 段の外を指していても、最も近い段の位置に直す */
-  const posAt = (e: MouseEvent, box: BoxRef | null): Pos => {
-    const el = box && scroller.current!.querySelector<HTMLElement>(`[data-box-text="${box.p}/${box.i}"]`)
-    const at = box && placedBox(s.doc, box)
-    if (el && at) return pointIn(boxDoc(s.doc, at), Number(el.dataset.part), el.getBoundingClientRect(), e)
+  /** 最も近い段 */
+  const areaNear = (e: MouseEvent) => {
     let best = { frame: 0, dist: Infinity, rect: new DOMRect() }
     scroller.current!.querySelectorAll<HTMLElement>('[data-area]').forEach((el) => {
       const rect = el.getBoundingClientRect()
       const dist = Math.hypot(Math.max(rect.top - e.clientY, e.clientY - rect.bottom, 0), Math.max(rect.left - e.clientX, e.clientX - rect.right, 0))
       if (dist < best.dist) best = { frame: Number(el.dataset.area), dist, rect }
     })
+    return best
+  }
+
+  /** 段の外を指していても、最も近い段の位置に直す */
+  const posAt = (e: MouseEvent, box: BoxRef | null): Pos => {
+    const el = box && scroller.current!.querySelector<HTMLElement>(`[data-box-text="${box.p}/${box.i}"]`)
+    const at = box && placedBox(s.doc, box)
+    if (el && at) return pointIn(boxDoc(s.doc, at), Number(el.dataset.part), el.getBoundingClientRect(), e)
+    const best = areaNear(e)
     return pointIn(s.doc, best.frame, best.rect, e)
   }
   /** 段の中の、押した場所の文字位置 */
@@ -196,18 +204,24 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
       return border.down(e, Number(area.dataset.area))
     }
     const box = boxFrom(e)
-    if (box?.edge) return dispatch({ type: 'selectBox', at: box.at })
+    if (box?.edge) {
+      const kind = (e.target as HTMLElement).dataset.handle as BoxHandle | undefined
+      dispatch({ type: 'selectBox', at: box.at })
+      return boxDrag.down(e, box.at, kind ?? 'move')
+    }
     const at = box?.at ?? null
     selecting.current = true
     dispatch({ type: 'caret', pos: posAt(e, at), extend: e.shiftKey, at })
   }
   const onPointerMove = (e: PointerEvent) => {
     if (border.active()) border.move(e)
+    else if (boxDrag.active()) boxDrag.move(e, areaNear(e).frame)
     else if (selecting.current) dispatch({ type: 'caret', pos: posAt(e, s.inside), extend: true })
   }
   const onPointerUp = (e: PointerEvent) => {
     selecting.current = false
     if (border.active()) border.up(e)
+    if (boxDrag.active()) boxDrag.up(e)
   }
 
   const onMenu = (e: MouseEvent) => {
@@ -293,6 +307,14 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
     ) })
   }
 
+  if (boxDrag.preview) {
+    const { frame, local, slot, lines: n, chars: wide } = boxDrag.preview
+    overlay.push({ frame, node: (
+      <div key="box-drag" className="no-print pointer-events-none absolute border-2 border-dashed border-sky-600 bg-sky-400/15" data-box-preview
+        style={unitRect(frameGeometry(g, bodyLayout.frames[frame]), local, slot * 2, (slot + wide) * 2, n)} />
+    ) })
+  }
+
   return (
     <div ref={scroller} className="print-root min-h-0 min-w-0 flex-1 overflow-auto bg-stone-500 px-12 py-10"
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
@@ -301,7 +323,7 @@ export function Editor({ s, dispatch, showGrid, zoom, composing, setComposing, o
         {Array.from({ length: pageCount }, (_, i) => (
           <Page key={i} doc={body} page={i} g={g} active={printing || visible.has(i) || i === caretPage} showGrid={showGrid} selectedBox={inside ? null : s.box} live={!printing && i === caretPage ? live : null}
             highlights={(!inside && highlights.get(i)) || NONE} current={i === caretPage ? current : null}
-            overlay={i === caretPage || bodyLayout.frames[border.preview?.frame ?? -1]?.page === i ? overlay : undefined} />
+            overlay={i === caretPage || bodyLayout.frames[(border.preview ?? boxDrag.preview)?.frame ?? -1]?.page === i ? overlay : undefined} />
         ))}
       </div>
       {/* 縦書きでは文字を最小にして、文節を移っても候補ウィンドウが横へ動かないようにする */}

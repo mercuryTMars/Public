@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { deserialize, serialize } from '../io/format'
 import { annotationTarget, focusOf, initialState, reducer, type Action } from '../state/editor'
-import { countOverflowing } from './box'
+import { countOverflowing, moveBox } from './box'
 import { collectEdges, mergeEdges, paddedBoxEdges, setEdge, setRect, setWritingMode } from './borders'
 import { addBox, backspace, cellsToText, countChars, deleteForward, deleteRange, enter, insertText, mapRange, setCharSize, setSize, setSpan, textToCells } from './edit'
 import { frameToPos, getLayout, posToVisual, visualToPos } from './layout'
@@ -607,17 +607,69 @@ describe('枠の中の文章', () => {
     expect(() => deserialize(JSON.stringify(raw))).toThrow()
   })
   it('余白を付けると中の文字数は同じまま本文の側で1マスずつ広がり、線は余白の真ん中に引く', () => {
-    const s = run(add, type('一二三四'), { type: 'padBox' })
+    const s = run(add, type('一二三四'), { type: 'editBox', patch: { pad: true } })
     expect(rows(inner(s))).toEqual(['一二三', '四'])
     expect(getLayout(s.doc).boxes[0]).toMatchObject({ slot: 1, lines: 3, chars: 4 })
     expect(collectEdges(s.doc, 0)).toEqual([])
     expect(paddedBoxEdges(s.doc, 0)).toContainEqual({ dir: 'h', x: 1.25, y: 0.25, length: 3.5, style: 'solid' })
     expect(deserialize(serialize(s.doc))).toEqual(s.doc)
     expect(s.inside).toEqual({ p: 0, i: 0 })
-    expect(reducer(s, { type: 'padBox' }).doc).toEqual(run(add, type('一二三四')).doc)
+    expect(reducer(s, { type: 'editBox', patch: { pad: false } }).doc).toEqual(run(add, type('一二三四')).doc)
   })
   it('用紙いっぱいの枠に余白を付けても、中に文字を置く場所が残る', () => {
     const s = run({ type: 'addBox', box: { slot: 0, lines: 5, chars: 5, border: 'solid', pad: true } }, type('一二三四五'))
     expect(rows(inner(s))).toEqual(['一二三四', '五'])
+  })
+})
+
+describe('枠の移動と大きさ', () => {
+  const box: Box = { line: 0, slot: 3, lines: 2, chars: 2, border: 'solid', paragraphs: textToCells('中').map((cells) => ({ cells })) }
+  const KANA = 'あいうえおかきくけこさしすせそ'
+  const at = (d: JDoc) => getLayout(d).boxes.map((b) => [b.frame, b.local, b.slot])
+  const pick = (d: JDoc) => reducer(initialState(d), { type: 'selectBox', at: { p: 0, i: 0 } })
+
+  it('移した先の行の段落に付き、本文も枠の中身も変わらない', () => {
+    const d = addBox(make(KANA + '\nたちつ'), 0, box)
+    const r = moveBox(d, { p: 0, i: 0 }, { frame: 0, local: 3, slot: 0 })
+    expect(r.at).toEqual({ p: 1, i: 0 })
+    expect(at(r.doc)).toEqual([[0, 3, 0]])
+    expect(text(r.doc)).toBe(text(d))
+    expect(r.doc.paragraphs[1].boxes![0].paragraphs).toBe(box.paragraphs)
+    expect(at(moveBox(r.doc, r.at, { frame: 0, local: 1, slot: 2 }).doc)).toEqual([[0, 1, 2]])
+  })
+  it('文字のない場所へは空の段落を補って移す', () => {
+    const d = addBox(make('あ'), 0, box)
+    const r = moveBox(d, { p: 0, i: 0 }, { frame: 0, local: 3, slot: 1 })
+    expect(at(r.doc)).toEqual([[0, 3, 1]])
+    expect(r.doc.paragraphs).toHaveLength(4)
+  })
+  it('枠を外すと無くなるページの中でも動かせ、枠が消えない', () => {
+    const d = addBox(make('一\n二\n三\n四\n五'), 4, box)
+    const r = moveBox(d, { p: 4, i: 0 }, { frame: 1, local: 0, slot: 0 })
+    expect(at(r.doc)).toEqual([[1, 0, 0]])
+  })
+  it('矢印で動かし、続けて動かした分は1回で元に戻る', () => {
+    const s = pick(addBox(make(KANA), 0, box))
+    const down = reducer(s, { type: 'nudgeBox', move: 'nextLine', resize: false })
+    const left = reducer(down, { type: 'nudgeBox', move: 'prevChar', resize: false })
+    expect(at(left.doc)).toEqual([[0, 1, 2]])
+    expect(left.box).toEqual({ p: 0, i: 0 })
+    expect(reducer(left, { type: 'undo' }).doc).toBe(s.doc)
+    expect(reducer(s, { type: 'nudgeBox', move: 'nextChar', resize: false })).toBe(s)
+    expect(reducer(s, { type: 'nudgeBox', move: 'prevLine', resize: false })).toBe(s)
+  })
+  it('大きさを変えても中の文字は残り、1マスより小さくも段より大きくもならない', () => {
+    let s = pick(addBox(make(KANA), 0, box))
+    expect(reducer(s, { type: 'nudgeBox', move: 'nextChar', resize: true })).toBe(s)
+    for (let i = 0; i < 9; i++) s = reducer(s, { type: 'nudgeBox', move: 'prevChar', resize: true })
+    for (let i = 0; i < 9; i++) s = reducer(s, { type: 'nudgeBox', move: 'nextLine', resize: true })
+    expect(s.doc.paragraphs[0].boxes![0]).toMatchObject({ chars: 1, lines: 5, paragraphs: box.paragraphs })
+  })
+  it('線を変えられ、同じ設定なら文書を変えない', () => {
+    const s = pick(addBox(make('あ'), 0, box))
+    const r = reducer(s, { type: 'editBox', patch: { border: 'double' } })
+    expect(collectEdges(r.doc, 0).every((e) => e.style === 'double')).toBe(true)
+    expect(r.box).toEqual(s.box)
+    expect(reducer(s, { type: 'editBox', patch: { border: 'solid', pad: false } })).toBe(s)
   })
 })
