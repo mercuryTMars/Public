@@ -9,7 +9,7 @@ import { sliceRange } from '../model/edit'
 import { B4_PRINT_SETTINGS, KANBUN_SETTINGS, type DocSettings, type LineStyle } from '../model/types'
 import { focusOf, selectionOf, type Action, type EditorState } from '../state/editor'
 
-export type DialogName = 'settings' | 'ruby' | 'box' | 'boxEdit' | 'count' | 'shortcuts'
+export type DialogName = 'settings' | 'ruby' | 'box' | 'boxEdit' | 'count' | 'shortcuts' | 'about'
 export type PaletteTab = 'border' | 'kanbun' | 'style'
 
 export interface Command {
@@ -162,6 +162,7 @@ export function buildCommands(c: CommandContext) {
 
     count: { label: '文字数の確認...', run: () => c.openDialog('count') },
     shortcuts: { label: 'キー操作の一覧...', run: () => c.openDialog('shortcuts') },
+    about: { label: '文テキについて...', run: () => c.openDialog('about') },
   } satisfies Record<string, Command>
 
   const zoom = ZOOMS.map((z): Command => ({ label: `表示倍率 ${z * 100}%`, checked: c.zoom === z, run: () => c.setZoom(z) }))
@@ -183,7 +184,7 @@ export const buildMenus = (c: Commands): Menu[] => [
   { title: '挿入', key: 'I', items: [c.ruby, c.kanbun, null, c.combine, null, c.textBox, c.textBoxEdit, c.textBoxPad, c.textBoxRemove] },
   { title: '書式', key: 'O', items: [c.direction, c.settings, c.kinsoku, null, c.columns, c.span, null, c.charSize, c.charSizeReset, c.lineSize, c.lineSizeReset, null, c.kanbunStyle, c.b4Style, null, c.mincho, c.gothic, c.kyokasho, null, c.docStyle] },
   { title: '罫線', key: 'K', items: [c.border, null, c.pen, c.box, c.eraser, null, ...c.styles, null, c.frame, c.frameGrid, c.frameClear] },
-  { title: 'ツール', key: 'T', items: [c.count, c.shortcuts] },
+  { title: 'ツール', key: 'T', items: [c.count, c.shortcuts, null, c.about] },
 ]
 
 /** 本文を右クリックしたときのメニュー */

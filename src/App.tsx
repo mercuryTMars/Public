@@ -12,7 +12,7 @@ import { cellsToText, sliceRange, textToCells } from './model/edit'
 import { getLayout, posToVisual } from './model/layout'
 import { allParagraphs, newDoc, type Cell } from './model/types'
 import { annotationTarget, focusOf, initialState, reducer, selectionOf, type Move } from './state/editor'
-import { BoxDialog, BoxEditDialog, CountDialog, RubyDialog, SettingsDialog, ShortcutsDialog } from './ui/Dialogs'
+import { AboutDialog, BoxDialog, BoxEditDialog, CountDialog, RubyDialog, SettingsDialog, ShortcutsDialog } from './ui/Dialogs'
 import { ContextMenu } from './ui/ContextMenu'
 import { MenuBar } from './ui/MenuBar'
 import { Palette } from './ui/Palette'
@@ -22,7 +22,7 @@ import { Toolbar } from './ui/Toolbar'
 const APP_NAME = '文テキ'
 const UNTITLED = '無題.jdoc'
 const MENU_KEYS = ['KeyF', 'KeyE', 'KeyV', 'KeyI', 'KeyO', 'KeyK', 'KeyT']
-const DIALOGS = { ruby: RubyDialog, box: BoxDialog, boxEdit: BoxEditDialog, settings: SettingsDialog, count: CountDialog, shortcuts: ShortcutsDialog }
+const DIALOGS = { ruby: RubyDialog, box: BoxDialog, boxEdit: BoxEditDialog, settings: SettingsDialog, count: CountDialog, shortcuts: ShortcutsDialog, about: AboutDialog }
 
 const MOVES: Record<'horizontal' | 'vertical', Record<string, Move>> = {
   horizontal: { ArrowRight: 'nextChar', ArrowLeft: 'prevChar', ArrowDown: 'nextLine', ArrowUp: 'prevLine' },
