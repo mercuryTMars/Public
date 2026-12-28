@@ -52,7 +52,7 @@ interface Cell {
 interface Paragraph { cells: Cell[]; span?: true; sizePt?: number; boxes?: Box[] }
 
 // 本文を入れる枠。段落の line 行目・slot マス目から始まり、lines 行 × chars マスを使う
-interface Box { line: number; slot: number; lines: number; chars: number; border: LineStyle | null }
+interface Box { line: number; slot: number; lines: number; chars: number; border: LineStyle | null; pad?: true; paragraphs: Paragraph[] }
 
 interface DocSettings {
   writingMode: 'horizontal' | 'vertical';
@@ -124,8 +124,13 @@ interface JDoc {
 - 枠にかかる行だけが `VisualLine.segs`（文字を置ける範囲）を持つ。行の番号は連続しないことがあるので、行を探すときは `lineIn`、行末の空きは `restSlots` を使う。
 - 改行では、その位置より後ろの行の枠が後ろの段落へ移る。段落をつなぐと両方の枠が残る。枠は複製しない（`styleOf` に含めない）。
 - 枠の場所には罫線を引けない。外枠の線は `collectEdges` が罫線と一緒に返す。
-- 枠を押すと選択し、`Delete` / `Backspace` で削除する。選択は UI 状態（`EditorState.box`）。
-- 未対応: 枠の中への文字入力、移動、大きさと線の変更。
+- 枠の中身は `boxDoc` で**1つの文書として取り出し**、編集・流し込み・描画に本文と同じ処理を使う。余白を調整して1マスの寸法を本文と揃える。枠の中には枠と段抜きを入れない。
+- `EditorState.inside` があるとき、`caret` と `anchor` は枠の中の位置を表す。文書と組で使うときは必ず `focusOf(s)` を通す。
+- 枠の中を押すと中を編集し、縁を押すと枠を選ぶ（`EditorState.box`）。`Esc` で 中 → 枠の選択 → 本文 と戻る。枠を選んで `Delete` / `Backspace` で削除、文字を打つと中の最後に入る。
+- 入りきらない文字は消さずに「あふれ 〇字」と表示し、印刷前に確認する。あふれた所を編集している間は、枠にその部分を表示する。
+- 余白（`pad`、挿入時の既定はあり）は四方に半マスずつ取り、線はその真ん中に引く。ルビが線に重ならないようにするため。本文の方眼では縦横とも1マス多く使い、`PlacedBox` の大きさは余白を含む。中のマスの寸法は変えないが、位置は本文の方眼から半マスずれる。
+- 罫線モードのペンは枠の中では使えない。枠の中の罫線は、文字を選んで一括枠線で引く。
+- 未対応: 枠の移動、大きさと線の変更。
 
 ### 上書き入力モード（`Ctrl + I` / `Insert`）
 

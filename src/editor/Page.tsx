@@ -1,9 +1,9 @@
 import { memo, useMemo, type ReactNode } from 'react'
-import { collectEdges, mergeEdges } from '../model/borders'
+import { collectEdges, mergeEdges, paddedBoxEdges } from '../model/borders'
+import { boxDoc, overflowOf, sameBox, type BoxRef } from '../model/box'
 import { getLayout, restSlots, type PlacedBox, type VisualLine } from '../model/layout'
 import type { JDoc, LineStyle } from '../model/types'
-import type { BoxRef } from '../state/editor'
-import { fontStack, frameGeometry, ptToPx, unitRect, type FrameGeometry, type Geometry } from './geometry'
+import { fontStack, frameGeometry, geometry, ptToPx, unitRect, type FrameGeometry, type Geometry } from './geometry'
 import { LineView } from './Line'
 
 export interface Highlight { frame: number; line: number; rows: number; from: number; to: number; kind: 'selection' | 'composing' }
@@ -11,7 +11,7 @@ export interface Highlight { frame: number; line: number; rows: number; from: nu
 function BorderLayer({ doc, frame, g }: { doc: JDoc; frame: number; g: FrameGeometry }) {
   const groups = useMemo(() => {
     const paths: Record<LineStyle, string> = { solid: '', dashed: '', double: '', thick: '' }
-    for (const { dir, x, y, length, style } of mergeEdges(collectEdges(doc, frame))) {
+    for (const { dir, x, y, length, style } of [...mergeEdges(collectEdges(doc, frame)), ...paddedBoxEdges(doc, frame)]) {
       const px = x * g.cw
       const py = y * g.ch
       const offsets = style === 'double' ? [-1.25, 1.25] : [0]
@@ -62,14 +62,62 @@ function BigGrid({ g, line }: { g: FrameGeometry; line: VisualLine }) {
   )
 }
 
-/** 本文を入れる枠。外枠の線は罫線と同じ SVG に引く */
-function BoxView({ g, box, showGrid, selected }: { g: FrameGeometry; box: PlacedBox; showGrid: boolean; selected: boolean }) {
-  const r = unitRect(g, box.local, box.slot * 2, (box.slot + box.chars) * 2, box.lines)
-  const [cols, rows] = g.vertical ? [box.lines, box.chars] : [box.chars, box.lines]
+/** 段の中身（グリッド線・選択範囲・文字・罫線） */
+function FrameContent({ doc, index, g, showGrid, highlights, children }: {
+  doc: JDoc; index: number; g: FrameGeometry; showGrid: boolean; highlights: Highlight[]; children?: ReactNode
+}) {
+  const { lines, frames } = getLayout(doc)
+  const f = frames[index]
+  const own = lines.slice(f.first, f.first + f.n)
   return (
-    <div className="absolute cursor-default" style={r} data-box={`${box.p}/${box.i}`}>
-      <div className={`no-print absolute inset-0 bg-white ${selected ? 'outline-2 outline-offset-2 outline-sky-600' : showGrid ? '' : 'outline outline-dotted outline-stone-300'}`} data-selected={selected || undefined} />
-      {showGrid && <GridLayer g={{ ...g, cols, rows, areaW: r.width, areaH: r.height }} />}
+    <>
+      {showGrid && <GridLayer g={g} />}
+      {showGrid && own.map((l, i) => (l.mag > 1 || l.rows > 1 || l.mags.some((m) => m > 1)) && <BigGrid key={`g${i}`} g={g} line={l} />)}
+      {highlights.filter((h) => h.frame === index).map((h, i) => {
+        const r = unitRect(g, h.line, h.from, h.to, h.rows)
+        return h.kind === 'selection'
+          ? <div key={i} className="no-print absolute bg-sky-400/35" style={r} data-selection />
+          : <div key={i} className="no-print absolute bg-amber-200/50" data-composing
+              style={{ ...r, [g.vertical ? 'borderRight' : 'borderBottom']: '1.5px dotted #b45309' }} />
+      })}
+      {own.map((l, i) => (
+        <LineView key={i} cells={doc.paragraphs[l.p].cells} start={l.start} end={l.end} cols={l.cols} mags={l.mags} slots={l.slots} vertical={g.vertical}
+          offset={g.vertical ? (f.capacity - l.local - l.rows) * g.cw : l.local * g.ch} pitch={g.pitch} leading={g.leading * l.rows}
+          fontPx={ptToPx(doc.paragraphs[l.p].sizePt ?? doc.settings.fontSizePt)} />
+      ))}
+      {children}
+      <BorderLayer doc={doc} frame={index} g={g} />
+    </>
+  )
+}
+
+/** 中を編集している枠。doc は変換中の文字を差し込んだ中身、frame はカーソルのある部分 */
+export interface LiveBox { at: BoxRef; doc: JDoc; frame: number; highlights: Highlight[]; node: ReactNode }
+
+const NO_HIGHLIGHTS: Highlight[] = []
+
+/** 本文を入れる枠。外枠の線は罫線と同じ SVG に引く。あふれた部分は、そこを編集している間だけ表示する */
+function BoxView({ g, box, doc, showGrid, selected, live }: {
+  g: FrameGeometry; box: PlacedBox; doc: JDoc; showGrid: boolean; selected: boolean; live: LiveBox | null
+}) {
+  const inner = live?.doc ?? boxDoc(doc, box)
+  const frame = live?.frame ?? 0
+  const page = useMemo(() => geometry(inner.settings), [inner.settings])
+  const { frames } = getLayout(inner)
+  const fg = frameGeometry(page, frames[frame])
+  const over = overflowOf(inner)
+  const note = frame > 0 ? `続きを表示中 ${frame + 1}/${frames.length}` : over ? `あふれ ${over}字` : ''
+  return (
+    <div className="absolute cursor-pointer" style={unitRect(g, box.local, box.slot * 2, (box.slot + box.chars) * 2, box.lines)} data-box={`${box.p}/${box.i}`}>
+      <div className={`no-print absolute inset-0 bg-white ${selected ? 'outline-2 outline-offset-2 outline-sky-600' : live ? 'outline outline-offset-2 outline-sky-400' : showGrid ? '' : 'outline outline-dotted outline-stone-300'}`} data-selected={selected || undefined} />
+      <div className="absolute cursor-text" style={{ left: (box.pad / 2) * g.cw, top: (box.pad / 2) * g.ch, width: fg.areaW, height: fg.areaH }} data-box-text={`${box.p}/${box.i}`} data-part={frame}>
+        <FrameContent doc={inner} index={frame} g={fg} showGrid={showGrid} highlights={live?.highlights ?? NO_HIGHLIGHTS} />
+        {live?.node}
+      </div>
+      {note && (
+        <div className="no-print pointer-events-none absolute right-0 bg-red-700 px-1 py-0.5 text-[10px] whitespace-nowrap text-white"
+          style={{ top: '100%', writingMode: 'horizontal-tb', fontFamily: 'sans-serif' }} data-overflow>{note}</div>
+      )}
     </div>
   )
 }
@@ -112,15 +160,16 @@ interface Props {
   showGrid: boolean
   highlights: Highlight[]
   selectedBox: BoxRef | null
+  live: LiveBox | null
   /** カーソルのある枠・行・桁。このページに無ければ null */
   current: { frame: number; line: number; slot: number } | null
   /** カーソルなど、その枠に重ねて表示するもの */
   overlay?: { frame: number; node: ReactNode }[]
 }
 
-export const Page = memo(function Page({ doc, page, g, active, showGrid, highlights, selectedBox, current, overlay }: Props) {
+export const Page = memo(function Page({ doc, page, g, active, showGrid, highlights, selectedBox, live, current, overlay }: Props) {
   const { fontFamily, charsPerLine, columns, columnRule } = doc.settings
-  const { lines, frames, boxes } = getLayout(doc)
+  const { frames, boxes } = getLayout(doc)
   const own = frames.map((f, i) => ({ f, i })).filter(({ f }) => f.page === page)
   const at = current && frames[current.frame]
   const charSegments = at?.tier === 'full'
@@ -148,28 +197,16 @@ export const Page = memo(function Page({ doc, page, g, active, showGrid, highlig
       )}
       {own.map(({ f, i: index }) => {
         const fg = frameGeometry(g, f)
-        const inFrame = lines.slice(f.first, f.first + f.n)
         return (
           <div key={index} data-area={index} data-tier={f.tier} className={`absolute text-black ${g.vertical ? 'tate' : ''}`}
             style={{ left: fg.left, top: fg.top, width: fg.areaW, height: fg.areaH, fontFamily: fontStack(fontFamily), fontSize: g.fontPx, lineHeight: 1 }}>
-            {active && showGrid && <GridLayer g={fg} />}
-            {active && showGrid && inFrame.map((l, i) => (l.mag > 1 || l.rows > 1 || l.mags.some((m) => m > 1)) && <BigGrid key={`g${i}`} g={fg} line={l} />)}
-            {highlights.filter((h) => h.frame === index).map((h, i) => {
-              const r = unitRect(fg, h.line, h.from, h.to, h.rows)
-              return h.kind === 'selection'
-                ? <div key={i} className="no-print absolute bg-sky-400/35" style={r} data-selection />
-                : <div key={i} className="no-print absolute bg-amber-200/50" data-composing
-                    style={{ ...r, [g.vertical ? 'borderRight' : 'borderBottom']: '1.5px dotted #b45309' }} />
-            })}
-            {active && inFrame.map((l, i) => (
-              <LineView key={i} cells={doc.paragraphs[l.p].cells} start={l.start} end={l.end} cols={l.cols} mags={l.mags} slots={l.slots} vertical={g.vertical}
-                offset={g.vertical ? (f.capacity - l.local - l.rows) * g.cw : l.local * g.ch} pitch={g.pitch} leading={g.leading * l.rows}
-                fontPx={ptToPx(doc.paragraphs[l.p].sizePt ?? doc.settings.fontSizePt)} />
-            ))}
-            {active && boxes.filter((b) => b.frame === index).map((b) => (
-              <BoxView key={`b${b.p}/${b.i}`} g={fg} box={b} showGrid={showGrid} selected={selectedBox?.p === b.p && selectedBox.i === b.i} />
-            ))}
-            {active && <BorderLayer doc={doc} frame={index} g={fg} />}
+            {active && (
+              <FrameContent doc={doc} index={index} g={fg} showGrid={showGrid} highlights={highlights}>
+                {boxes.filter((b) => b.frame === index).map((b) => (
+                  <BoxView key={`b${b.p}/${b.i}`} g={fg} box={b} doc={doc} showGrid={showGrid} selected={sameBox(selectedBox, b)} live={live && sameBox(live.at, b) ? live : null} />
+                ))}
+              </FrameContent>
+            )}
             {overlay?.filter((o) => o.frame === index).map((o) => o.node)}
           </div>
         )

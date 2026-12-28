@@ -2,7 +2,7 @@ import { getLayout, posToVisual, type VisualLine } from './layout'
 import { Placer, scaleOf } from './scale'
 import { isCombined, isHalf, splitChars, widthOf } from './text'
 import {
-  comparePos, EMPTY_CELL, hasBorders, makeCell, NO_BORDERS,
+  allParagraphs, comparePos, EMPTY_CELL, hasBorders, makeCell, NO_BORDERS,
   type Borders, type Box, type Cell, type JDoc, type Paragraph, type Pos,
 } from './types'
 
@@ -248,7 +248,7 @@ export const cellsToText = (parts: Cell[][]): string =>
   }).join('\n')
 
 export const countChars = (doc: JDoc): number =>
-  doc.paragraphs.reduce((n, { cells }) => cells.reduce((m, c) => m + (isCombined(c.char) ? c.char.length : c.char ? 1 : 0), n), 0)
+  allParagraphs(doc).reduce((n, { cells }) => cells.reduce((m, c) => m + (isCombined(c.char) ? c.char.length : c.char ? 1 : 0), n), 0)
 
 /** 段落の枠を1つ加える */
 export const addBox = (doc: JDoc, p: number, box: Box): JDoc =>

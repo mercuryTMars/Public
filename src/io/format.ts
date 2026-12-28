@@ -1,6 +1,6 @@
 import {
   DEFAULT_SETTINGS, EMPTY_CELL, hasBorders, LINE_STYLES, makeCell, NO_BORDERS, SIDES,
-  type Borders, type Box, type Cell, type DocSettings, type JDoc,
+  type Borders, type Box, type Cell, type DocSettings, type JDoc, type Paragraph,
 } from '../model/types'
 import { MAX_GROUP } from '../model/ruby'
 import { isCombined, splitChars } from '../model/text'
@@ -22,8 +22,12 @@ function saveCell(c: Cell): SavedCell {
   return out
 }
 
-export const serialize = (doc: JDoc): string =>
-  JSON.stringify({ ...doc, paragraphs: doc.paragraphs.map((p) => ({ cells: p.cells.map(saveCell), ...(p.span && { span: true }), ...(p.sizePt !== undefined && { sizePt: p.sizePt }), ...(p.boxes && { boxes: p.boxes }) })) })
+const saveParagraph = (p: Paragraph): object => ({
+  cells: p.cells.map(saveCell), ...(p.span && { span: true }), ...(p.sizePt !== undefined && { sizePt: p.sizePt }),
+  ...(p.boxes && { boxes: p.boxes.map((b) => ({ ...b, paragraphs: b.paragraphs.map(saveParagraph) })) }),
+})
+
+export const serialize = (doc: JDoc): string => JSON.stringify({ ...doc, paragraphs: doc.paragraphs.map(saveParagraph) })
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
@@ -68,6 +72,16 @@ function loadSize(v: unknown): number {
   return typeof v === 'number' && v >= min && v <= max ? v : fail('文字サイズ')
 }
 
+/** outer: 本文の段落。枠の中の段落には、段抜きと枠を認めない */
+function loadParagraph(p: unknown, outer: boolean): Paragraph {
+  if (!isObj(p) || !Array.isArray(p.cells)) fail('段落')
+  if (!outer && (p.span !== undefined || p.boxes !== undefined)) fail('枠の中の文章')
+  return {
+    cells: p.cells.map(loadCell), ...(p.span === true && { span: true as const }),
+    ...(p.sizePt !== undefined && { sizePt: loadSize(p.sizePt) }), ...(p.boxes !== undefined && { boxes: loadBoxes(p.boxes) }),
+  }
+}
+
 function loadBoxes(v: unknown): Box[] {
   if (!Array.isArray(v) || !v.length) fail('枠')
   return v.map((b: unknown) => {
@@ -78,7 +92,12 @@ function loadBoxes(v: unknown): Box[] {
     }
     const { border } = b
     if (border !== null && !LINE_STYLES.includes(border as never)) fail('枠の線')
-    return { line: int('line', 0), slot: int('slot', 0), lines: int('lines', 1), chars: int('chars', 1), border: border as Box['border'] }
+    // 枠の中に文字を入れられなかった頃の版6には、中身が無い
+    const inside = b.paragraphs ?? [{ cells: [] }]
+    if (!Array.isArray(inside) || !inside.length) fail('枠の中の文章')
+    const paragraphs = inside.map((p: unknown) => loadParagraph(p, false))
+    if (b.pad !== undefined && b.pad !== true) fail('枠の余白')
+    return { ...(b.pad && { pad: true as const }), line: int('line', 0), slot: int('slot', 0), lines: int('lines', 1), chars: int('chars', 1), border: border as Box['border'], paragraphs }
   })
 }
 
@@ -124,9 +143,6 @@ export function deserialize(text: string): JDoc {
     format: 'jdoc',
     version: 6,
     settings: loadSettings(raw.settings),
-    paragraphs: raw.paragraphs.map((p: unknown) =>
-      isObj(p) && Array.isArray(p.cells)
-        ? { cells: p.cells.map(loadCell), ...(p.span === true && { span: true as const }), ...(p.sizePt !== undefined && { sizePt: loadSize(p.sizePt) }), ...(p.boxes !== undefined && { boxes: loadBoxes(p.boxes) }) }
-        : fail('段落')),
+    paragraphs: raw.paragraphs.map((p: unknown) => loadParagraph(p, true)),
   }
 }

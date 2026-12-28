@@ -1,7 +1,7 @@
 import type { DocSettings, Paper } from './types'
 
 const PAPER_MM: Record<Paper, [number, number]> = { A4: [210, 297], B5: [182, 257], A3: [297, 420], B4: [257, 364] }
-const PT_PER_MM = 72 / 25.4
+export const PT_PER_MM = 72 / 25.4
 
 export function paperMm(s: DocSettings) {
   const [w, h] = PAPER_MM[s.paper]

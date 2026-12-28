@@ -6,11 +6,12 @@ import { claimBackup, clearBackup, listBackups, writeBackup } from './io/backup'
 import { loadFontFor } from './io/bundledFonts'
 import { openFile, saveFile } from './io/files'
 import { deserialize, FormatError, serialize } from './io/format'
+import { countOverflowing } from './model/box'
 import { gridSize, slotToGrid } from './model/borders'
 import { cellsToText, sliceRange, textToCells } from './model/edit'
 import { getLayout, posToVisual } from './model/layout'
-import { newDoc, type Cell } from './model/types'
-import { annotationTarget, initialState, reducer, selectionOf, type Move } from './state/editor'
+import { allParagraphs, newDoc, type Cell } from './model/types'
+import { annotationTarget, focusOf, initialState, reducer, selectionOf, type Move } from './state/editor'
 import { BoxDialog, CountDialog, RubyDialog, SettingsDialog, ShortcutsDialog } from './ui/Dialogs'
 import { ContextMenu } from './ui/ContextMenu'
 import { MenuBar } from './ui/MenuBar'
@@ -162,14 +163,19 @@ export function App() {
   const { w, h } = paperMm(s.doc.settings)
 
   // ---- 印刷用のフォント ----
-  const loadFonts = () => loadFontFor(s.doc.settings.fontFamily, cellsToText(s.doc.paragraphs.map((p) => p.cells.flatMap((c) =>
+  const loadFonts = () => loadFontFor(s.doc.settings.fontFamily, cellsToText(allParagraphs(s.doc).map((p) => p.cells.flatMap((c) =>
     [c, ...[c.ruby, c.okurigana, c.kaeriten].filter(Boolean).map((char) => ({ ...c, char }))]))))
   // ブラウザのメニューからの印刷では読み込みを待てないため、編集が落ち着くたびに済ませておく
   useEffect(() => {
     const t = setTimeout(() => void loadFonts(), 700)
     return () => clearTimeout(t)
   }, [s.doc])
-  const print = async () => { await loadFonts(); window.print() }
+  const print = async () => {
+    const over = countOverflowing(s.doc)
+    if (over && !window.confirm(`文字のあふれている枠が${over}個あります。あふれた文字は印刷されません。このまま印刷しますか？`)) return refocus()
+    await loadFonts()
+    window.print()
+  }
 
   // ---- クリップボード ----
   const insertCopied = (text: string) => {
@@ -188,7 +194,7 @@ export function App() {
   }
   const copySelection = () => {
     if (!sel) return null
-    const parts = sliceRange(s.doc, sel[0], sel[1])
+    const parts = sliceRange(focusOf(s).doc, sel[0], sel[1])
     copied.current = { parts, text: cellsToText(parts) }
     return copied.current.text
   }
@@ -206,9 +212,10 @@ export function App() {
   // ---- 一括枠線 ----
   const frameSelection = (kind: 'outline' | 'grid' | 'clear') => {
     if (!sel) return
-    const a = posToVisual(s.doc, sel[0])
-    const b = posToVisual(s.doc, { ...sel[1], eol: true })
-    const { lines } = getLayout(s.doc)
+    const { doc } = focusOf(s)
+    const a = posToVisual(doc, sel[0])
+    const b = posToVisual(doc, { ...sel[1], eol: true })
+    const { lines } = getLayout(doc)
     const { frame, local } = lines[a.line]
     if (frame !== lines[b.line].frame) return notify('複数の段やページにまたがる範囲には、一度に罫線を引けません。')
     // 選択の始点と終点を対角とする長方形
@@ -216,9 +223,9 @@ export function App() {
     const lastLine = lines[b.line]
     const last = Math.min(sel[1].o, lastLine.end) - 1
     const s2 = last >= lastLine.start ? lastLine.slots[last] + lastLine.mags[last] - 1 : 0
-    const p = slotToGrid(s.doc, frame, local, s1)
-    const q = slotToGrid(s.doc, frame, lines[b.line].local + lines[b.line].rows - 1, s2)
-    const { cols, rows } = gridSize(s.doc, frame)
+    const p = slotToGrid(doc, frame, local, s1)
+    const q = slotToGrid(doc, frame, lines[b.line].local + lines[b.line].rows - 1, s2)
+    const { cols, rows } = gridSize(doc, frame)
     const rect = {
       x0: Math.min(p.x, q.x), y0: Math.min(p.y, q.y),
       x1: Math.min(cols, Math.max(p.x, q.x) + 1), y1: Math.min(rows, Math.max(p.y, q.y) + 1),
@@ -227,7 +234,7 @@ export function App() {
   }
 
   const commands = buildCommands({
-    s, dispatch, hasSelection: !!sel, hasTarget: !!annotationTarget(s), showGrid, setShowGrid, paletteOpen, setPaletteOpen, setPaletteTab,
+    s, dispatch, hasSelection: !!sel, hasTarget: !!annotationTarget(focusOf(s)), showGrid, setShowGrid, paletteOpen, setPaletteOpen, setPaletteTab,
     zoom, setZoom, openDialog: setDialog, notify, print,
     file: { create, open, save: () => save(false), saveAs: () => save(true) },
     clipboard: { cut: () => copyButton(true), copy: () => copyButton(false), paste },
@@ -272,7 +279,10 @@ export function App() {
     if (e.key === 'Escape') {
       e.preventDefault()
       if (s.mode === 'border') dispatch({ type: 'ui', patch: { mode: 'text' } })
-      else if (inBody && (sel || s.box)) dispatch({ type: 'caret', pos: s.caret, extend: false })
+      else if (inBody && sel) dispatch({ type: 'caret', pos: s.caret, extend: false })
+      // 枠の中 → 枠を選んだ状態 → 本文、の順に戻る
+      else if (inBody && s.inside) dispatch({ type: 'selectBox', at: s.inside })
+      else if (inBody && s.box) dispatch({ type: 'caret', pos: s.caret, extend: false })
       refocus()
       return
     }

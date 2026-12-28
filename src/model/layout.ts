@@ -32,8 +32,8 @@ export interface VisualLine {
   home?: number
 }
 
-/** 段の中に置いた枠。p の段落の i 番目 */
-export interface PlacedBox { p: number; i: number; frame: number; local: number; slot: number; lines: number; chars: number }
+/** 段の中に置いた枠。p の段落の i 番目。lines と chars は、余白（pad: 縦横それぞれの合計のマス数）を含む大きさ */
+export interface PlacedBox { p: number; i: number; frame: number; local: number; slot: number; lines: number; chars: number; pad: 0 | 1 }
 
 /**
  * 枠。文字を流し込む長方形の方眼で、1段組では1ページに1つ、二段組では段ごとに1つある。
@@ -215,7 +215,8 @@ export function getLayout(doc: JDoc): DocLayout {
   }
   /** 枠を次の行の位置に置く。他の枠と重なるなら後ろへ、段の残りに入らなければ次の段へ送る */
   const seat = (box: Box, p: number, i: number, span: boolean) => {
-    const size = { lines: Math.min(box.lines, linesPerPage), chars: Math.min(box.chars, frames[cur].chars) }
+    const pad: 0 | 1 = box.pad ? 1 : 0
+    const size = { lines: Math.min(box.lines + pad, linesPerPage), chars: Math.min(box.chars + pad, frames[cur].chars), pad }
     const slot = Math.min(box.slot, frames[cur].chars - size.chars)
     for (;;) {
       let local = frames[cur].count

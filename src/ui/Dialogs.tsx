@@ -7,7 +7,7 @@ import { getLayout, posToVisual } from '../model/layout'
 import { groupRange, MAX_GROUP } from '../model/ruby'
 import { isHalf } from '../model/text'
 import type { DocSettings, LineStyle, Pos } from '../model/types'
-import { annotationTarget, type Action, type EditorState } from '../state/editor'
+import { annotationTarget, focusOf, type Action, type EditorState } from '../state/editor'
 
 function Modal({ title, onClose, onSubmit, submitLabel = 'OK', disabled, children }: {
   title: string; onClose: () => void; onSubmit?: () => void; submitLabel?: string; disabled?: boolean; children: ReactNode
@@ -37,7 +37,8 @@ function Modal({ title, onClose, onSubmit, submitLabel = 'OK', disabled, childre
 
 interface Props { s: EditorState; dispatch: Dispatch<Action>; onClose: () => void }
 
-export function RubyDialog({ s, dispatch, onClose }: Props) {
+export function RubyDialog({ s: outer, dispatch, onClose }: Props) {
+  const s = focusOf(outer)
   const [target] = useState((): [Pos, Pos] => {
     const [a, b] = annotationTarget(s)!
     // 熟語のルビの中にカーソルがあれば、熟語全体を対象にする
@@ -164,7 +165,9 @@ export function SettingsDialog({ s, dispatch, onClose }: Props) {
 export function BoxDialog({ s, dispatch, onClose }: Props) {
   const { lines, frames } = getLayout(s.doc)
   const vis = posToVisual(s.doc, s.caret)
-  const max = { lines: s.doc.settings.linesPerPage, chars: frames[lines[vis.line].frame].chars }
+  const [pad, setPad] = useState(true)
+  const extra = pad ? 1 : 0
+  const max = { lines: s.doc.settings.linesPerPage - extra, chars: frames[lines[vis.line].frame].chars - extra }
   const [size, setSize] = useState({ lines: Math.min(5, max.lines), chars: Math.min(10, max.chars) })
   const [place, setPlace] = useState('end')
   const [border, setBorder] = useState<LineStyle | null>('solid')
@@ -173,7 +176,7 @@ export function BoxDialog({ s, dispatch, onClose }: Props) {
   const submit = () => {
     const room = max.chars - size.chars
     const slot = { start: 0, middle: room >> 1, end: room, caret: Math.min(room, vis.unit >> 1) }[place]!
-    dispatch({ type: 'addBox', box: { ...size, slot, border } })
+    dispatch({ type: 'addBox', box: { ...size, slot, border, ...(pad && { pad }) } })
   }
   const num = (label: string, k: 'lines' | 'chars') => (
     <label className="text-xs">{label}（1〜{max[k]}）
@@ -197,6 +200,9 @@ export function BoxDialog({ s, dispatch, onClose }: Props) {
             {(Object.keys(STYLE_NAMES) as LineStyle[]).map((k) => <option key={k} value={k}>{STYLE_NAMES[k]}</option>)}
           </select>
         </label>
+        <label className="col-span-2 flex items-center gap-1.5 text-xs">
+          <input type="checkbox" checked={pad} onChange={(e) => setPad(e.target.checked)} />線と文字の間を空ける（四方に半マス）
+        </label>
       </div>
       <p className="mt-3 w-80 text-xs text-stone-600">カーソルのある行から始まり、その段落と一緒に動きます。本文は枠をよけて流れます。段の残りに入らないときは、次の段へ送ります。</p>
     </Modal>
@@ -213,7 +219,7 @@ export function CountDialog({ s, onClose }: Props) {
       <table className="w-full"><tbody>
         {rows.map(([k, v]) => <tr key={k}><th className="py-1 text-left font-normal">{k}</th><td className="text-right tabular-nums">{v.toLocaleString()}</td></tr>)}
       </tbody></table>
-      <p className="mt-2 text-xs text-stone-600">空白文字を含み、ルビ・訓点は含みません。</p>
+      <p className="mt-2 text-xs text-stone-600">総文字数は枠の中の文字と空白文字を含み、ルビ・訓点は含みません。</p>
     </Modal>
   )
 }

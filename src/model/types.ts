@@ -24,11 +24,15 @@ export interface Box {
   line: number
   /** 行の何マス目から始まるか（0から）。段に入りきらなければ手前へ寄せる */
   slot: number
-  /** 行数と、1行のマス数 */
+  /** 中に入る行数と、1行のマス数。余白は含まない */
   lines: number
   chars: number
   /** 外枠の線。null は線なし */
   border: LineStyle | null
+  /** 線と文字の間を空ける。四方に半マスずつ取るので、本文の方眼では縦横とも1マス多く使う */
+  pad?: true
+  /** 枠の中の文章。必ず1つ以上。枠の中に枠は入れない */
+  paragraphs: Paragraph[]
 }
 
 /** 段落。Enter で区切られる単位。行への分割は layout.ts が計算する */
@@ -122,6 +126,10 @@ export const newDoc = (settings: DocSettings = DEFAULT_SETTINGS): JDoc => ({
   settings,
   paragraphs: [{ cells: [] }],
 })
+
+/** 本文の段落と、枠の中の段落 */
+export const allParagraphs = (doc: JDoc): Paragraph[] =>
+  doc.paragraphs.flatMap((p) => (p.boxes ? [p, ...p.boxes.flatMap((b) => b.paragraphs)] : [p]))
 
 export const hasBorders = (c: Cell) => SIDES.some((s) => c.borders[s] !== null)
 export const comparePos = (a: Pos, b: Pos) => a.p - b.p || a.o - b.o

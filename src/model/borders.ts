@@ -2,7 +2,7 @@ import { replaceParagraph } from './edit'
 import { cellAt, getLayout, inBox, lineIn, restSlots, type VisualLine } from './layout'
 import {
   EMPTY_CELL, hasBorders, NO_BORDERS, SIDES,
-  type Borders, type JDoc, type LineStyle, type Side, type WritingMode,
+  type Borders, type JDoc, type LineStyle, type Paragraph, type Side, type WritingMode,
 } from './types'
 
 /**
@@ -185,7 +185,7 @@ export function collectEdges(doc: JDoc, frame: number): { edge: Edge; style: Lin
   }
   // 本文を入れる枠の外枠
   for (const b of boxes) {
-    const style = b.frame === frame ? doc.paragraphs[b.p].boxes![b.i].border : null
+    const style = b.frame === frame && !b.pad ? doc.paragraphs[b.p].boxes![b.i].border : null
     if (!style) continue
     const p = slotToGrid(doc, frame, b.local, b.slot)
     const q = slotToGrid(doc, frame, b.local + b.lines - 1, b.slot + b.chars - 1)
@@ -194,6 +194,22 @@ export function collectEdges(doc: JDoc, frame: number): { edge: Edge; style: Lin
     for (let y = p.y; y <= q.y; y++) { add(edgeOfSide(x0, y, 'left'), style); add(edgeOfSide(x1, y, 'right'), style) }
   }
   return [...found.values()]
+}
+
+/** 余白のある枠の外枠。余白の真ん中に引くので、座標は方眼に乗らない */
+export function paddedBoxEdges(doc: JDoc, frame: number): (Edge & { length: number; style: LineStyle })[] {
+  return getLayout(doc).boxes.filter((b) => b.frame === frame && b.pad).flatMap((b) => {
+    const style = doc.paragraphs[b.p].boxes![b.i].border
+    if (!style) return []
+    const p = slotToGrid(doc, frame, b.local, b.slot)
+    const q = slotToGrid(doc, frame, b.local + b.lines - 1, b.slot + b.chars - 1)
+    const [x0, x1] = [Math.min(p.x, q.x) + 0.25, Math.max(p.x, q.x) + 0.75]
+    const [y0, y1] = [p.y + 0.25, q.y + 0.75]
+    return [
+      ...[y0, y1].map((y) => ({ dir: 'h' as const, x: x0, y, length: x1 - x0, style })),
+      ...[x0, x1].map((x) => ({ dir: 'v' as const, x, y: y0, length: y1 - y0, style })),
+    ]
+  })
 }
 
 /** 一直線に続く同じ線種の辺を1本にまとめる（継ぎ目の濁りや破線の途切れを防ぐ） */
@@ -214,16 +230,18 @@ const rotate = (b: Borders, to: WritingMode): Borders =>
       ? { top: b.left, right: b.top, bottom: b.right, left: b.bottom }
       : { left: b.top, top: b.right, right: b.bottom, bottom: b.left }
 
+function rotateParagraph(par: Paragraph, mode: WritingMode): Paragraph {
+  if (par.boxes) par = { ...par, boxes: par.boxes.map((b) => ({ ...b, paragraphs: b.paragraphs.map((q) => rotateParagraph(q, mode)) })) }
+  if (!par.cells.some(hasBorders)) return par
+  return { ...par, cells: par.cells.map((c) => (hasBorders(c) ? { ...c, borders: rotate(c.borders, mode) } : c)) }
+}
+
 /** 縦書き/横書きの切替。文字に対する罫線の位置関係を保つ */
 export function setWritingMode(doc: JDoc, mode: WritingMode): JDoc {
   if (doc.settings.writingMode === mode) return doc
   return {
     ...doc,
     settings: { ...doc.settings, writingMode: mode },
-    paragraphs: doc.paragraphs.map((par) =>
-      par.cells.some(hasBorders)
-        ? { ...par, cells: par.cells.map((c) => (hasBorders(c) ? { ...c, borders: rotate(c.borders, mode) } : c)) }
-        : par,
-    ),
+    paragraphs: doc.paragraphs.map((par) => rotateParagraph(par, mode)),
   }
 }
